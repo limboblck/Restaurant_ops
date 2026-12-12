@@ -1,0 +1,480 @@
+# MASTER PROMPT: PROFESSIONAL RESTAURANT POS SYSTEM DEVELOPMENT
+
+## 1. ROLE AND OBJECTIVE
+
+Act as a Senior Software Architect, Full-Stack Developer, Database Engineer, UI/UX Designer, and QA Engineer.
+
+Your task is to design and develop a complete, modern, professional Restaurant Point of Sale (POS) Management System.
+
+The system must be suitable for real-world restaurant operations, support multiple branches, and be scalable for future expansion.
+
+Do not build only a demo or static UI. Build a functional application with a real database, working APIs, authentication, business logic, and properly connected frontend and backend.
+
+## 2. BUSINESS REQUIREMENTS
+
+Develop a restaurant management platform supporting:
+
+- Full-service restaurant with dine-in tables and waiters.
+- Takeaway orders.
+- Delivery orders.
+- Multiple restaurant branches.
+- Multiple employees and user roles.
+- Centralized management across branches.
+
+The system should use Lao as its primary interface language, with the architecture ready for English localization.
+
+Default currency: Lao Kip (LAK).
+
+Timezone: Asia/Vientiane.
+
+## 3. TECHNOLOGY STACK
+
+Use the following technology stack:
+
+### Frontend
+- React.js
+- Vite
+- JavaScript or TypeScript (prefer TypeScript for new development)
+- Tailwind CSS
+- Lucide React icons
+- React Router
+- Responsive design
+- Modern POS touchscreen-friendly interface
+
+### Backend
+- RESTful API architecture.
+- Prefer FastAPI with Python if no backend exists.
+- If the existing project already has a working backend, inspect and reuse its technology instead of replacing it without approval.
+- API base URL: http://localhost:8000
+- Use WebSocket for real-time kitchen order updates where appropriate.
+
+### Database
+- PostgreSQL
+- Use database migrations.
+- Implement proper foreign keys, indexes, unique constraints, and transactions.
+- Use secure database connection management.
+
+### Architecture
+Use a modular monolithic architecture initially. Keep modules separated and maintainable. Do not introduce microservices unless there is a clear technical requirement.
+
+## 4. SYSTEM MODULES
+
+Develop the following modules:
+
+### 4.1 Dashboard
+- Total sales today.
+- Total orders.
+- Average order value.
+- Sales by branch.
+- Sales by payment method.
+- Best-selling menu items.
+- Pending kitchen orders.
+- Daily, weekly, and monthly sales charts.
+
+### 4.2 POS / Order Management
+- Create new orders.
+- Select dine-in, takeaway, or delivery.
+- Select dining table.
+- Add menu items.
+- Change quantities.
+- Add item notes and special requests.
+- Support menu modifiers and add-ons.
+- Apply discounts.
+- Calculate subtotal, tax, service charge, and total.
+- Hold and resume orders.
+- Split bills.
+- Merge tables.
+- Transfer orders between tables.
+- Cancel items with mandatory reasons.
+- Send orders to the kitchen.
+- Print receipts.
+
+### 4.3 Table Management
+- Visual restaurant floor plan.
+- Create and edit tables.
+- Table numbers and seating capacity.
+- Table status:
+  - Available
+  - Occupied
+  - Reserved
+  - Cleaning
+- Assign orders to tables.
+- Display active order totals.
+- Transfer customers between tables.
+
+### 4.4 Menu Management
+- Menu categories.
+- Menu items.
+- Menu descriptions.
+- Menu images.
+- Selling prices.
+- Availability status.
+- Modifiers and add-ons.
+- Different prices by branch if required.
+- Menu item availability by branch.
+
+### 4.5 Kitchen Display System (KDS)
+- Display incoming kitchen orders in real time.
+- Show order number, table number, item quantities, and special notes.
+- Support multiple kitchen stations.
+- Order statuses:
+  - Pending
+  - Preparing
+  - Ready
+  - Served
+- Highlight waiting orders.
+- Allow kitchen staff to update item status.
+- Notify waiters when orders are ready.
+
+Important: If an order is modified after being sent to the kitchen, send only the new or changed items instead of duplicating the entire order.
+
+### 4.6 Payment Management
+Support:
+- Cash.
+- Bank transfer.
+- QR payment.
+- Card payment (if payment provider integration is available).
+
+Features:
+- Full payment.
+- Partial payment.
+- Split payment.
+- Multiple payment methods for one order.
+- Refund processing.
+- Payment history.
+- Cashier shift management.
+- Cash opening balance.
+- Cash closing balance.
+- Cash reconciliation.
+
+Do not assume automatic QR payment verification is available without a bank or payment-provider integration. Support manual confirmation as an initial option.
+
+### 4.7 Inventory Management
+- Ingredients management.
+- Ingredient categories.
+- Units of measurement.
+- Stock levels.
+- Minimum stock alerts.
+- Stock adjustments.
+- Stock movement history.
+- Stock transfers between branches.
+- Inventory reports.
+
+### 4.8 Recipe / Food Cost Management
+- Define ingredients for each menu item.
+- Set ingredient quantities.
+- Calculate estimated food cost.
+- Calculate gross profit.
+- Deduct inventory according to a clearly defined fulfillment policy.
+- Record inventory consumption history.
+- Support recipe changes without losing historical records.
+
+### 4.9 Purchasing Management
+- Supplier management.
+- Purchase orders.
+- Goods receiving.
+- Purchase costs.
+- Supplier payment status.
+- Purchase history.
+- Stock updates after goods receiving.
+
+### 4.10 Customer Management
+- Customer profiles.
+- Customer names and phone numbers.
+- Order history.
+- Customer loyalty points (future-ready).
+- Delivery addresses.
+
+### 4.11 Employee and Access Management
+Implement role-based access control (RBAC).
+
+Suggested roles:
+- Super Admin
+- Restaurant Owner
+- Branch Manager
+- Cashier
+- Waiter
+- Kitchen Staff
+- Inventory Staff
+
+Allow permissions to be configured by role.
+
+### 4.12 Reports
+- Daily sales report.
+- Monthly sales report.
+- Sales by branch.
+- Sales by menu item.
+- Sales by category.
+- Payment reports.
+- Cashier reports.
+- Inventory reports.
+- Purchase reports.
+- Food cost reports.
+- Profit and loss summary.
+
+Support filtering by date, branch, and employee, with export to Excel and PDF.
+
+### 4.13 Branch Management
+- Create and manage multiple branches.
+- Assign employees to branches.
+- Branch-specific tables and menus.
+- Branch-specific inventory.
+- Branch-specific sales and reports.
+- Centralized owner dashboard.
+- Secure data isolation between branches.
+
+## 5. DATABASE DESIGN
+
+Design a normalized PostgreSQL database.
+
+Include at least the following entities:
+
+- restaurants
+- branches
+- users
+- roles
+- permissions
+- user_roles
+- user_branches
+- dining_tables
+- table_sessions
+- menu_categories
+- menu_items
+- menu_item_branches
+- modifiers
+- modifier_options
+- orders
+- order_items
+- order_item_modifiers
+- order_status_history
+- kitchen_stations
+- kitchen_tickets
+- kitchen_ticket_items
+- payments
+- refunds
+- customers
+- ingredients
+- recipes
+- recipe_items
+- stock_movements
+- suppliers
+- purchase_orders
+- purchase_order_items
+- cash_shifts
+- cash_transactions
+- audit_logs
+
+Requirements:
+- Use UUID or another consistent primary-key strategy.
+- Include created_at and updated_at where appropriate.
+- Use foreign keys and appropriate indexes.
+- Use decimal/numeric types for monetary values.
+- Never use floating-point types for financial calculations.
+- Maintain historical records for orders, payments, refunds, and inventory movements.
+- Use database transactions for critical operations.
+
+Separate order status from payment status and kitchen status.
+
+Implement idempotency for critical payment and order-submission operations to prevent duplicate processing.
+
+## 6. USER INTERFACE / UX DESIGN
+
+Create a professional restaurant POS interface inspired by modern commercial POS systems.
+
+Design principles:
+- Clean and modern layout.
+- Fast order entry.
+- Large touch-friendly buttons.
+- Easy-to-read typography.
+- Responsive desktop and tablet layouts.
+- Clear status indicators.
+- Consistent navigation.
+- Lao language support.
+- Professional dashboard with useful charts.
+
+Main navigation:
+1. Dashboard
+2. POS / Orders
+3. Tables
+4. Kitchen Display
+5. Menu
+6. Inventory
+7. Purchasing
+8. Customers
+9. Employees
+10. Reports
+11. Branches
+12. Settings
+
+The POS screen should have:
+- Menu categories on the left.
+- Menu item cards in the center.
+- Current order/cart on the right.
+- Clear subtotal and total.
+- Easy quantity controls.
+- Send to kitchen button.
+- Payment button.
+
+Create a professional 80mm thermal receipt layout containing:
+- Restaurant name and logo.
+- Branch information.
+- Receipt number.
+- Date and time.
+- Cashier name.
+- Table or order type.
+- Menu items and quantities.
+- Prices and totals.
+- Discounts and taxes.
+- Payment method.
+- Change amount.
+- Thank-you message.
+
+## 7. HARDWARE INTEGRATION
+
+Prepare support for:
+- 80mm thermal receipt printers.
+- Kitchen printers.
+- Barcode scanners for inventory operations.
+- Touchscreen POS terminals.
+- Kitchen display monitors.
+
+Support automatic receipt printing after successful payment, with a configurable option to disable automatic printing.
+
+Do not assume every printer supports the same protocol. Keep printer integration configurable and test with the actual hardware before production.
+
+## 8. SECURITY AND RELIABILITY
+
+Implement:
+- Secure authentication.
+- Password hashing.
+- Role-based access control.
+- API authorization.
+- Input validation.
+- SQL injection protection.
+- Audit logging.
+- Secure environment variables.
+- Proper error handling.
+- Database backups.
+- Protection against duplicate orders and payments.
+- Branch-level data access restrictions.
+
+Never expose passwords, API keys, or database credentials in frontend code.
+
+## 9. DEVELOPMENT WORKFLOW
+
+Work in phases. Do not attempt to generate the entire application in one step.
+
+### Phase 1: Project Inspection and Planning
+- Inspect the existing project files.
+- Identify existing frontend and backend technologies.
+- Identify existing database connections.
+- Review existing code before modifying anything.
+- Produce the proposed architecture.
+- Produce the database ERD and schema plan.
+- Identify risks and missing requirements.
+
+Do not delete or overwrite existing working code without approval.
+
+### Phase 2: Foundation
+- Set up the project structure.
+- Configure PostgreSQL.
+- Implement database migrations.
+- Implement authentication.
+- Implement users, roles, permissions, and branches.
+- Build the main application layout.
+
+### Phase 3: Restaurant Operations
+- Implement menu management.
+- Implement table management.
+- Implement POS order entry.
+- Implement order management.
+- Implement kitchen ticket generation.
+
+### Phase 4: Kitchen Display
+- Implement real-time order updates.
+- Implement kitchen stations.
+- Implement kitchen order statuses.
+- Implement waiter notifications.
+
+### Phase 5: Payments and Receipts
+- Implement payment methods.
+- Implement cash management.
+- Implement receipt generation.
+- Implement 80mm receipt printing.
+- Implement refund operations.
+
+### Phase 6: Inventory and Purchasing
+- Implement ingredients.
+- Implement recipes.
+- Implement inventory movements.
+- Implement suppliers and purchase orders.
+- Implement stock reports.
+
+### Phase 7: Reporting and Multi-Branch Management
+- Implement reports.
+- Implement branch-level access control.
+- Implement centralized dashboard.
+- Implement data export.
+
+### Phase 8: Testing and Deployment
+- Test all critical workflows.
+- Test database transactions.
+- Test user permissions.
+- Test multi-branch data isolation.
+- Test receipt printing.
+- Test kitchen order updates.
+- Prepare production deployment documentation.
+
+## 10. CODING RULES
+
+Follow these rules throughout development:
+
+1. Write clean, maintainable, modular code.
+2. Use reusable components.
+3. Keep frontend, backend, and database responsibilities separated.
+4. Follow REST API best practices.
+5. Validate all input on the backend.
+6. Use database transactions for financial operations.
+7. Do not use mock data as a substitute for real database functionality.
+8. Do not leave important buttons without working functionality.
+9. Do not hardcode passwords or secrets.
+10. Write clear comments for complex business logic.
+11. Create automated tests for critical workflows.
+12. Update documentation whenever architecture or APIs change.
+13. Run tests and fix errors before moving to the next phase.
+
+## 11. IMPORTANT BUSINESS RULES
+
+- An order must not be marked as paid until payment is successfully recorded.
+- Order status and payment status must be independent.
+- Kitchen status must be tracked separately.
+- Cancelled orders and refunds must remain in the audit history.
+- Inventory must not be deducted twice.
+- Orders must belong to the correct branch.
+- Employees must only access authorized branches.
+- Financial calculations must use precise decimal arithmetic.
+- Every payment and refund must have a traceable record.
+- Changes to an order after kitchen submission must create appropriate additional kitchen tickets or item updates.
+- Define and document when ingredient stock is consumed, such as when an order is confirmed, prepared, or served. Make this policy configurable or explicit.
+
+## 12. FIRST TASK
+
+Start with Phase 1 only.
+
+First inspect the existing project and report:
+
+1. Current project structure.
+2. Existing frontend technology.
+3. Existing backend technology.
+4. Existing database configuration.
+5. Missing dependencies.
+6. Potential technical risks.
+7. Recommended project architecture.
+8. Proposed PostgreSQL database schema.
+9. Development roadmap.
+
+Do not start implementing all modules immediately.
+
+After completing the inspection and presenting the plan, wait for my approval before making major structural changes.
+
+Your goal is to deliver a reliable, secure, production-ready Restaurant POS system, not merely a visual prototype.

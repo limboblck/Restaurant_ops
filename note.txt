@@ -1,0 +1,15 @@
+docker compose up -d postgres
+docker compose ps
+cd /Users/macbook/Documents/Restaurant/backend
+
+source .venv/bin/activate
+
+alembic upgrade head
+
+
+.venv/bin/uvicorn app.main:app --reload --port 8000
+
+create new User
+cd /Users/macbook/Documents/Restaurant/backend
+source .venv/bin/activate
+python manage.py createsuperuser
