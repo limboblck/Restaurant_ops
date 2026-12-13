@@ -14,6 +14,9 @@ from app.database import get_db
 from app.dependencies import get_user_permission_codes, require_permission
 from app.models import (
     OrderPayment,
+    PaymentAttempt,
+    CashShift,
+    CashTransaction,
     AuditLog,
     Branch,
     DiningTable,
@@ -75,6 +78,11 @@ from app.services.kitchen import (
     record_kitchen_event,
     record_ticket_status,
     status_after_item_change,
+)
+from app.services.core_stock import (
+    deduct_completed_order_stock,
+    release_order_stock_reservations,
+    sync_order_stock_reservations,
 )
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -401,6 +409,12 @@ def add_order_status(
             changed_by=user.id,
         )
     )
+    if next_status == OrderStatus.COMPLETED:
+        deduct_completed_order_stock(db, order, user)
+    elif next_status == OrderStatus.CANCELLED:
+        release_order_stock_reservations(db, order, user)
+    else:
+        sync_order_stock_reservations(db, order, user)
 
 
 def active_item_snapshot(order: RestaurantOrder) -> list[dict]:
@@ -970,6 +984,7 @@ def create_order(
             "table_session_id": str(order.table_session_id) if order.table_session_id else None,
         },
     )
+    sync_order_stock_reservations(db, order, current_user)
     commit_order(db)
     return get_order_output(db, current_user, order.id)
 
@@ -1121,6 +1136,7 @@ def update_order(
             "status": order.status,
         },
     )
+    sync_order_stock_reservations(db, order, current_user)
     commit_order(db)
     return get_order_output(db, current_user, order.id)
 
@@ -1625,8 +1641,50 @@ def pay_order(
     payload: OrderPaymentCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("orders.manage")),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     order = order_query(db, current_user, order_id, lock=True)
+    payment_attempt = None
+    request_hash = hashlib.sha256(
+        json.dumps(
+            {"order_id": str(order_id), **payload.model_dump(mode="json")},
+            sort_keys=True,
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+    if idempotency_key:
+        clean_key = idempotency_key.strip()
+        if not clean_key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Idempotency-Key cannot be empty")
+        payment_attempt = db.scalar(
+            select(PaymentAttempt)
+            .where(
+                PaymentAttempt.restaurant_id == current_user.restaurant_id,
+                PaymentAttempt.operation_key == clean_key,
+            )
+            .with_for_update()
+        )
+        if payment_attempt is not None:
+            if payment_attempt.request_hash != request_hash:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Idempotency key reused with a different payment")
+            if payment_attempt.status == "processing":
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Payment attempt is still processing")
+            if payment_attempt.status == "failed":
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Previous payment attempt failed")
+            existing_payment = db.get(OrderPayment, payment_attempt.result_payment_id)
+            if existing_payment is None:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Idempotent payment result is unavailable")
+            return OrderPaymentOut(
+                id=existing_payment.id,
+                order_id=existing_payment.order_id,
+                order_number=order.order_number,
+                payment_method=PaymentMethod(existing_payment.payment_method),
+                amount_due=existing_payment.amount_due,
+                amount_received=existing_payment.amount_received,
+                change_amount=existing_payment.change_amount,
+                reference_no=existing_payment.reference_no,
+                paid_at=existing_payment.paid_at,
+            )
     if order.status == OrderStatus.CANCELLED.value:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1650,6 +1708,26 @@ def pay_order(
             detail="Amount received is less than the grand total",
         )
     change_amount = money(amount_received - amount_due)
+
+    if idempotency_key:
+        payment_attempt = PaymentAttempt(
+            restaurant_id=current_user.restaurant_id,
+            branch_id=order.branch_id,
+            order_id=order.id,
+            operation_key=idempotency_key.strip(),
+            request_hash=request_hash,
+            status="processing",
+            created_by=current_user.id,
+        )
+        db.add(payment_attempt)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Idempotency key is already in use",
+            ) from exc
 
     payment = OrderPayment(
         id=uuid.uuid4(),
@@ -1680,6 +1758,8 @@ def pay_order(
                 changed_by=current_user.id,
             )
         )
+
+    deduct_completed_order_stock(db, order, current_user)
 
     if (
         payload.close_table_session
@@ -1741,6 +1821,33 @@ def pay_order(
             "reference_no": payment.reference_no,
         },
     )
+    if payload.payment_method == PaymentMethod.CASH:
+        open_shift = db.scalar(
+            select(CashShift)
+            .where(CashShift.branch_id == order.branch_id, CashShift.status == "open")
+            .with_for_update()
+        )
+        if open_shift is not None:
+            sale_dedupe = f"payment-cash:{payment.id}"
+            db.add(
+                CashTransaction(
+                    restaurant_id=current_user.restaurant_id,
+                    branch_id=order.branch_id,
+                    shift_id=open_shift.id,
+                    transaction_type="cash_sale",
+                    direction="in",
+                    amount=amount_due,
+                    dedupe_key=sale_dedupe,
+                    reference_type="order_payment",
+                    reference_id=payment.id,
+                    reason=f"Cash payment for order {order.order_number}",
+                    created_by=current_user.id,
+                )
+            )
+    if payment_attempt is not None:
+        payment_attempt.status = "completed"
+        payment_attempt.result_payment_id = payment.id
+        payment_attempt.updated_at = datetime.now(timezone.utc)
     commit_order(db)
     db.refresh(payment)
 

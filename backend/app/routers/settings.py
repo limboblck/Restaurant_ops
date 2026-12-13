@@ -7,7 +7,7 @@ from sqlalchemy import Boolean, Numeric, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.types import Uuid
 
-from app.database import Base, engine, get_db
+from app.database import Base, get_db
 from app.dependencies import get_current_user
 from app.models import Permission, Restaurant, Role, RolePermission, User
 from app.security import hash_password, verify_password
@@ -31,9 +31,6 @@ class RestaurantSetting(Base):
     receipt_footer_lo: Mapped[str | None] = mapped_column(Text)
     receipt_footer_en: Mapped[str | None] = mapped_column(Text)
     auto_print_receipt: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-
-
-Base.metadata.create_all(bind=engine, tables=[RestaurantSetting.__table__])
 
 
 # --- Schemas ---

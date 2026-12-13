@@ -517,6 +517,7 @@ class PaymentStatus(str, Enum):
     PARTIALLY_PAID = "partially_paid"
     PAID = "paid"
     REFUNDED = "refunded"
+    PARTIALLY_REFUNDED = "partially_refunded"
 
 
 class OrderContextOut(APIModel):
@@ -966,8 +967,27 @@ class OrderPaymentOut(BaseModel):
     reference_no: str | None
     paid_at: datetime
 
+
+class BillSplitLine(APIModel):
+    order_item_id: uuid.UUID
+    quantity: int = Field(ge=1)
+
+
+class BillSplitCreate(APIModel):
+    bills: list[list[BillSplitLine]] = Field(min_length=1, max_length=20)
+
+
+class BillMergeCreate(APIModel):
+    target_bill_id: uuid.UUID
+    source_bill_ids: list[uuid.UUID] = Field(min_length=1, max_length=20)
+
+
+class DiningTableSessionMerge(APIModel):
+    target_session_id: uuid.UUID
+
 class SalesPeriodType(str, Enum):
     DAILY = "daily"
+    WEEKLY = "weekly"
     MONTHLY = "monthly"
     YEARLY = "yearly"
 
@@ -992,6 +1012,57 @@ class SalesTopItemSummary(BaseModel):
     total_revenue: Decimal
 
 
+class SalesCashierSummary(BaseModel):
+    cashier_id: uuid.UUID
+    cashier_name: str
+    payment_count: int
+    order_count: int
+    total_amount: Decimal
+
+
+class SalesRefundSummary(BaseModel):
+    count: int = 0
+    total_amount: Decimal = Decimal("0.00")
+
+
+class SalesCashShiftSummary(BaseModel):
+    shift_id: uuid.UUID
+    shift_number: str
+    status: str
+    opened_by_name: str
+    closed_by_name: str | None = None
+    opened_at: datetime
+    closed_at: datetime | None = None
+    opening_cash: Decimal
+    expected_cash: Decimal | None = None
+    counted_cash: Decimal | None = None
+    variance_cash: Decimal | None = None
+
+
+class ReportCashierOption(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class ReportCategoryOption(BaseModel):
+    id: uuid.UUID
+    name_lo: str
+    name_en: str
+
+
+class ReportMenuItemOption(BaseModel):
+    id: uuid.UUID
+    category_id: uuid.UUID
+    name_lo: str
+    name_en: str
+
+
+class SalesReportOptionsOut(BaseModel):
+    cashiers: list[ReportCashierOption] = Field(default_factory=list)
+    categories: list[ReportCategoryOption] = Field(default_factory=list)
+    menu_items: list[ReportMenuItemOption] = Field(default_factory=list)
+
+
 class SalesReportOut(BaseModel):
     period: SalesPeriodType
     date_label: str
@@ -1007,4 +1078,26 @@ class SalesReportOut(BaseModel):
     by_order_type: dict[str, Decimal] = Field(default_factory=dict)
     trend: list[SalesBreakdownPoint] = Field(default_factory=list)
     top_items: list[SalesTopItemSummary] = Field(default_factory=list)
+    by_cashier: list[SalesCashierSummary] = Field(default_factory=list)
+    refund_summary: SalesRefundSummary = Field(default_factory=SalesRefundSummary)
+    cash_shifts: list[SalesCashShiftSummary] = Field(default_factory=list)
+
+
+class ProfitLossReportOut(BaseModel):
+    period: SalesPeriodType
+    date_label: str
+    paid_order_count: int
+    gross_sales: Decimal
+    discounts: Decimal
+    refunds: Decimal
+    refunded_tax: Decimal
+    service_charge: Decimal
+    delivery_fee: Decimal
+    tax_collected: Decimal
+    recognized_revenue: Decimal
+    cost_of_goods_sold: Decimal
+    gross_profit: Decimal
+    unpriced_ingredient_count: int
+    orders_missing_stock_snapshot: int
+    cogs_complete: bool
 

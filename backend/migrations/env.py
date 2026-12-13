@@ -4,11 +4,19 @@ from sqlalchemy import engine_from_config, pool
 from app.config import settings
 from app.database import Base
 import app.models  # noqa: F401
+import app.routers.inventory  # noqa: F401
+import app.routers.customers  # noqa: F401
+import app.routers.purchasing  # noqa: F401
+import app.routers.settings  # noqa: F401
+import app.routers.guest_order  # noqa: F401
 
 config = context.config
 
 target_metadata = Base.metadata
-config.set_main_option("sqlalchemy.url", settings.database_url)
+config.set_main_option(
+    "sqlalchemy.url",
+    settings.database_url.replace("%", "%%"),
+)
 
 
 def run_migrations_offline() -> None:

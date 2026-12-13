@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -20,9 +20,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
-from app.database import Base, engine, get_db
+from app.database import Base, get_db
 from app.dependencies import get_current_user
-from app.models import Branch, TimestampMixin, User
+from app.models import AuditLog, Branch, Ingredient, TimestampMixin, User
 from app.routers.inventory import InventoryItem, InventoryMovement
 
 
@@ -107,12 +107,6 @@ class PurchaseOrderItem(Base):
     purchase_order: Mapped["PurchaseOrder"] = relationship(back_populates="items")
 
 
-Base.metadata.create_all(
-    bind=engine,
-    tables=[Supplier.__table__, PurchaseOrder.__table__, PurchaseOrderItem.__table__],
-)
-
-
 # --- Schemas ---
 
 class SupplierCreate(BaseModel):
@@ -185,6 +179,25 @@ class PurchaseOrderOut(BaseModel):
     items: list[PurchaseOrderItemOut]
 
 
+class PurchaseReportBucket(BaseModel):
+    key: str
+    label: str
+    order_count: int
+    total_amount: Decimal
+
+
+class PurchaseReportOut(BaseModel):
+    branch_id: uuid.UUID
+    date_from: date | None
+    date_to: date | None
+    supplier_id: uuid.UUID | None
+    status_filter: str
+    order_count: int
+    total_amount: Decimal
+    by_status: list[PurchaseReportBucket]
+    by_supplier: list[PurchaseReportBucket]
+
+
 router = APIRouter(prefix="/api/purchasing", tags=["Purchasing"])
 
 
@@ -240,8 +253,32 @@ def _serialize_po(po: PurchaseOrder) -> PurchaseOrderOut:
 
 
 def _apply_receive_to_inventory(db: Session, po: PurchaseOrder, receiver_id: uuid.UUID) -> None:
-    for line in po.items:
-        inv_item = db.get(InventoryItem, line.inventory_item_id)
+    lines = list(po.items)
+    inventory_ids = sorted({line.inventory_item_id for line in lines}, key=str)
+    linked_ingredients = db.scalars(
+        select(Ingredient)
+        .where(
+            Ingredient.inventory_item_id.in_(inventory_ids),
+            Ingredient.restaurant_id == po.restaurant_id,
+            Ingredient.branch_id == po.branch_id,
+        )
+        .order_by(Ingredient.id)
+        .with_for_update()
+    ).all() if inventory_ids else []
+    linked_by_inventory_id = {ingredient.inventory_item_id: ingredient for ingredient in linked_ingredients}
+    inventory_items = {
+        item.id: item
+        for item in db.scalars(
+            select(InventoryItem)
+            .where(InventoryItem.id.in_(inventory_ids))
+            .order_by(InventoryItem.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).all()
+    } if inventory_ids else {}
+
+    for line in lines:
+        inv_item = inventory_items.get(line.inventory_item_id)
         if inv_item is None:
             raise HTTPException(
                 status_code=404,
@@ -254,6 +291,10 @@ def _apply_receive_to_inventory(db: Session, po: PurchaseOrder, receiver_id: uui
         inv_item.current_stock = after
         if line.unit_cost > 0:
             inv_item.unit_cost = line.unit_cost
+        linked_ingredient = linked_by_inventory_id.get(inv_item.id)
+        if linked_ingredient is not None:
+            linked_ingredient.current_stock = after
+            linked_ingredient.cost_per_unit = inv_item.unit_cost
 
         db.add(
             InventoryMovement(
@@ -265,6 +306,7 @@ def _apply_receive_to_inventory(db: Session, po: PurchaseOrder, receiver_id: uui
                 balance_after=after,
                 unit_cost=line.unit_cost,
                 reason=f"ຮັບສິນຄ້າຈາກໃບສັ່ງຊື້ {po.po_number} ({po.supplier.name if po.supplier else ''})",
+                dedupe_key=f"purchase-order:{po.id}:{inv_item.id}",
                 created_by=receiver_id,
             )
         )
@@ -272,6 +314,24 @@ def _apply_receive_to_inventory(db: Session, po: PurchaseOrder, receiver_id: uui
     po.status = "received"
     po.received_at = datetime.now(timezone.utc)
     po.received_by = receiver_id
+    db.add(
+        AuditLog(
+            restaurant_id=po.restaurant_id,
+            actor_id=receiver_id,
+            action="purchasing.order_received",
+            entity_type="purchase_order",
+            entity_id=po.id,
+            details={
+                "branch_id": str(po.branch_id),
+                "po_number": po.po_number,
+                "total_amount": str(po.total_amount),
+                "items": [
+                    {"inventory_item_id": str(line.inventory_item_id), "quantity": str(line.quantity)}
+                    for line in lines
+                ],
+            },
+        )
+    )
 
 
 # --- Suppliers Endpoints ---
@@ -377,6 +437,90 @@ def list_purchase_orders(
     return [_serialize_po(po) for po in rows]
 
 
+@router.get("/reports/summary", response_model=PurchaseReportOut)
+def purchasing_report(
+    branch_id: uuid.UUID = Query(...),
+    supplier_id: uuid.UUID | None = Query(default=None),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    status_filter: str = Query(default="all", pattern="^(all|ordered|received|cancelled)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _check_branch_access(db, current_user, branch_id)
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="date_from must be on or before date_to")
+    if supplier_id is not None and db.scalar(
+        select(Supplier.id).where(
+            Supplier.id == supplier_id,
+            Supplier.restaurant_id == current_user.restaurant_id,
+        )
+    ) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supplier not found")
+
+    filters = [
+        PurchaseOrder.restaurant_id == current_user.restaurant_id,
+        PurchaseOrder.branch_id == branch_id,
+    ]
+    if supplier_id is not None:
+        filters.append(PurchaseOrder.supplier_id == supplier_id)
+    if status_filter != "all":
+        filters.append(PurchaseOrder.status == status_filter)
+    if date_from is not None:
+        filters.append(
+            PurchaseOrder.ordered_at >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        )
+    if date_to is not None:
+        filters.append(
+            PurchaseOrder.ordered_at < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=timezone.utc)
+        )
+
+    totals = db.execute(
+        select(func.count(PurchaseOrder.id), func.coalesce(func.sum(PurchaseOrder.total_amount), 0))
+        .where(*filters)
+    ).one()
+    status_rows = db.execute(
+        select(
+            PurchaseOrder.status,
+            func.count(PurchaseOrder.id),
+            func.coalesce(func.sum(PurchaseOrder.total_amount), 0),
+        )
+        .where(*filters)
+        .group_by(PurchaseOrder.status)
+        .order_by(PurchaseOrder.status)
+    ).all()
+    supplier_rows = db.execute(
+        select(
+            Supplier.id,
+            Supplier.name,
+            func.count(PurchaseOrder.id),
+            func.coalesce(func.sum(PurchaseOrder.total_amount), 0),
+        )
+        .join(PurchaseOrder, PurchaseOrder.supplier_id == Supplier.id)
+        .where(*filters)
+        .group_by(Supplier.id, Supplier.name)
+        .order_by(Supplier.name)
+    ).all()
+
+    return PurchaseReportOut(
+        branch_id=branch_id,
+        date_from=date_from,
+        date_to=date_to,
+        supplier_id=supplier_id,
+        status_filter=status_filter,
+        order_count=totals[0],
+        total_amount=totals[1],
+        by_status=[
+            PurchaseReportBucket(key=row[0], label=row[0], order_count=row[1], total_amount=row[2])
+            for row in status_rows
+        ],
+        by_supplier=[
+            PurchaseReportBucket(key=str(row[0]), label=row[1], order_count=row[2], total_amount=row[3])
+            for row in supplier_rows
+        ],
+    )
+
+
 @router.post("/orders", response_model=PurchaseOrderOut, status_code=status.HTTP_201_CREATED)
 def create_purchase_order(
     payload: PurchaseOrderCreate,
@@ -454,8 +598,12 @@ def receive_purchase_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    po = db.get(PurchaseOrder, po_id)
-    if po is None or po.restaurant_id != current_user.restaurant_id:
+    po = db.scalar(
+        select(PurchaseOrder)
+        .where(PurchaseOrder.id == po_id, PurchaseOrder.restaurant_id == current_user.restaurant_id)
+        .with_for_update()
+    )
+    if po is None:
         raise HTTPException(status_code=404, detail="ບໍ່ພົບໃບສັ່ງຊື້")
     _check_branch_access(db, current_user, po.branch_id)
 
@@ -476,8 +624,12 @@ def cancel_purchase_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    po = db.get(PurchaseOrder, po_id)
-    if po is None or po.restaurant_id != current_user.restaurant_id:
+    po = db.scalar(
+        select(PurchaseOrder)
+        .where(PurchaseOrder.id == po_id, PurchaseOrder.restaurant_id == current_user.restaurant_id)
+        .with_for_update()
+    )
+    if po is None:
         raise HTTPException(status_code=404, detail="ບໍ່ພົບໃບສັ່ງຊື້")
     _check_branch_access(db, current_user, po.branch_id)
 
@@ -485,6 +637,16 @@ def cancel_purchase_order(
         raise HTTPException(status_code=400, detail="ສາມາດຍົກເລີກໄດ້ສະເພາະໃບສັ່ງຊື້ທີ່ກຳລັງລໍຖ້າຮັບສິນຄ້າເທົ່ານັ້ນ")
 
     po.status = "cancelled"
+    db.add(
+        AuditLog(
+            restaurant_id=po.restaurant_id,
+            actor_id=current_user.id,
+            action="purchasing.order_cancelled",
+            entity_type="purchase_order",
+            entity_id=po.id,
+            details={"branch_id": str(po.branch_id), "po_number": po.po_number},
+        )
+    )
     db.commit()
     db.refresh(po)
     return _serialize_po(po)

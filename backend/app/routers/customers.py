@@ -18,7 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.types import Uuid
 
-from app.database import Base, engine, get_db
+from app.database import Base, get_db
 from app.dependencies import get_current_user
 from app.models import Branch, RestaurantOrder, TimestampMixin, User
 
@@ -41,10 +41,6 @@ class Customer(Base, TimestampMixin):
     birth_date: Mapped[date | None] = mapped_column(Date)
     notes: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-
-
-# Ensure table exists automatically on startup
-Base.metadata.create_all(bind=engine, tables=[Customer.__table__])
 
 
 class CustomerCreate(BaseModel):

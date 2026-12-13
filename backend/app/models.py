@@ -259,6 +259,449 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class Ingredient(Base, TimestampMixin):
+    __tablename__ = "ingredients"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "sku", name="uq_ingredients_branch_sku"),
+        CheckConstraint("cost_per_unit >= 0", name="ck_ingredients_cost_nonnegative"),
+        CheckConstraint("current_stock >= 0", name="ck_ingredients_stock_nonnegative"),
+        CheckConstraint("reorder_level >= 0", name="ck_ingredients_reorder_nonnegative"),
+        Index("ix_ingredients_branch_active", "branch_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    inventory_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("inventory_items.id", ondelete="SET NULL"), unique=True
+    )
+    sku: Mapped[str] = mapped_column(String(50), nullable=False)
+    name_lo: Mapped[str] = mapped_column(String(200), nullable=False)
+    name_en: Mapped[str | None] = mapped_column(String(200))
+    unit: Mapped[str] = mapped_column(String(30), nullable=False)
+    current_stock: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=Decimal("0"), nullable=False)
+    reorder_level: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=Decimal("0"), nullable=False)
+    cost_per_unit: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class Recipe(Base, TimestampMixin):
+    __tablename__ = "recipes"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "menu_item_id", name="uq_recipes_branch_menu_item"),
+        Index("ix_recipes_branch_active", "branch_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    menu_item_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("menu_items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name_lo: Mapped[str | None] = mapped_column(String(200))
+    name_en: Mapped[str | None] = mapped_column(String(200))
+    yield_quantity: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=Decimal("1"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    items: Mapped[list["RecipeItem"]] = relationship(back_populates="recipe", cascade="all, delete-orphan")
+
+
+class RecipeItem(Base):
+    __tablename__ = "recipe_items"
+    __table_args__ = (
+        UniqueConstraint("recipe_id", "ingredient_id", name="uq_recipe_items_recipe_ingredient"),
+        CheckConstraint("quantity > 0", name="ck_recipe_items_quantity_positive"),
+        CheckConstraint("waste_percentage BETWEEN 0 AND 100", name="ck_recipe_items_waste_bounds"),
+        CheckConstraint("unit_cost >= 0", name="ck_recipe_items_cost_nonnegative"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    recipe_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("recipes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    ingredient_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("ingredients.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    quantity: Mapped[Decimal] = mapped_column(Numeric(12, 3), nullable=False)
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"), nullable=False)
+    waste_percentage: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("0"), nullable=False)
+
+    recipe: Mapped["Recipe"] = relationship(back_populates="items")
+
+
+class CashShift(Base, TimestampMixin):
+    __tablename__ = "cash_shifts"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "shift_number", name="uq_cash_shifts_branch_number"),
+        CheckConstraint("opening_cash >= 0", name="ck_cash_shift_opening_nonnegative"),
+        CheckConstraint("closing_cash >= 0", name="ck_cash_shift_closing_nonnegative"),
+        CheckConstraint(
+            "status IN ('open', 'closed')",
+            name="ck_cash_shift_status",
+        ),
+        Index("ix_cash_shifts_branch_status_opened", "branch_id", "status", "opened_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    shift_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="open", nullable=False)
+    opening_cash: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    closing_cash: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    expected_cash: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    counted_cash: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    variance_cash: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    opening_note: Mapped[str | None] = mapped_column(String(500))
+    closing_note: Mapped[str | None] = mapped_column(String(500))
+    opened_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    closed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CashTransaction(Base):
+    __tablename__ = "cash_transactions"
+    __table_args__ = (
+        UniqueConstraint("shift_id", "dedupe_key", name="uq_cash_transactions_shift_dedupe"),
+        CheckConstraint("amount >= 0", name="ck_cash_transactions_amount_nonnegative"),
+        CheckConstraint(
+            "transaction_type IN ('opening', 'cash_sale', 'cash_in', 'cash_out', 'refund', 'adjustment')",
+            name="ck_cash_transactions_type",
+        ),
+        Index("ix_cash_transactions_shift_created", "shift_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    shift_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("cash_shifts.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    transaction_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    dedupe_key: Mapped[str | None] = mapped_column(String(150))
+    reference_type: Mapped[str | None] = mapped_column(String(50))
+    reference_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    reason: Mapped[str | None] = mapped_column(String(500))
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class CashReconciliation(Base):
+    __tablename__ = "cash_reconciliations"
+    __table_args__ = (
+        UniqueConstraint("shift_id", name="uq_cash_reconciliations_shift"),
+        Index("ix_cash_reconciliations_reconciled_at", "reconciled_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    shift_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("cash_shifts.id", ondelete="RESTRICT"), nullable=False
+    )
+    expected_cash: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    counted_cash: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    variance_cash: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500))
+    reconciled_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    reconciled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class PaymentAttempt(Base):
+    __tablename__ = "payment_attempts"
+    __table_args__ = (
+        UniqueConstraint("restaurant_id", "operation_key", name="uq_payment_attempts_restaurant_key"),
+        CheckConstraint("status IN ('processing', 'completed', 'failed')", name="ck_payment_attempt_status"),
+        Index("ix_payment_attempts_order_status", "order_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("orders.id", ondelete="CASCADE"), nullable=False
+    )
+    operation_key: Mapped[str] = mapped_column(String(150), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    payment_method: Mapped[str | None] = mapped_column(String(30))
+    amount_due: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    amount_received: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    reference_no: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(20), default="processing", nullable=False)
+    result_payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("order_payments.id", ondelete="SET NULL")
+    )
+    error_detail: Mapped[str | None] = mapped_column(String(500))
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class OrderBill(Base, TimestampMixin):
+    __tablename__ = "order_bills"
+    __table_args__ = (
+        UniqueConstraint("order_id", "bill_number", name="uq_order_bills_order_number"),
+        CheckConstraint(
+            "status IN ('open', 'paid', 'cancelled')",
+            name="ck_order_bills_status",
+        ),
+        CheckConstraint("subtotal >= 0 AND total >= 0", name="ck_order_bills_amounts"),
+        Index("ix_order_bills_order_status", "order_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    bill_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"), nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"), nullable=False)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+
+
+class OrderBillItem(Base):
+    __tablename__ = "order_bill_items"
+    __table_args__ = (
+        UniqueConstraint("bill_id", "order_item_id", name="uq_order_bill_items_bill_item"),
+        CheckConstraint("quantity >= 0", name="ck_order_bill_items_quantity"),
+        CheckConstraint("amount >= 0", name="ck_order_bill_items_amount"),
+        Index("ix_order_bill_items_bill", "bill_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    bill_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("order_bills.id", ondelete="CASCADE"), nullable=False
+    )
+    order_item_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("order_items.id", ondelete="RESTRICT"), nullable=False
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+
+
+class PrinterRoute(Base, TimestampMixin):
+    __tablename__ = "printer_routes"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "name", name="uq_printer_routes_branch_name"),
+        CheckConstraint(
+            "route_type IN ('receipt', 'kitchen')",
+            name="ck_printer_routes_type",
+        ),
+        CheckConstraint(
+            "transport IN ('browser', 'network', 'usb', 'disabled')",
+            name="ck_printer_routes_transport",
+        ),
+        Index("ix_printer_routes_branch_active", "branch_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    route_type: Mapped[str] = mapped_column(String(20), default="receipt", nullable=False)
+    transport: Mapped[str] = mapped_column(String(20), default="browser", nullable=False)
+    endpoint: Mapped[str | None] = mapped_column(String(500))
+    paper_width_mm: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+
+
+class PrinterJob(Base):
+    __tablename__ = "printer_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'printed', 'failed', 'cancelled')",
+            name="ck_printer_jobs_status",
+        ),
+        Index("ix_printer_jobs_route_status", "route_id", "status"),
+        Index("ix_printer_jobs_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    route_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("printer_routes.id", ondelete="SET NULL")
+    )
+    route_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    entity_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    operation_key: Mapped[str] = mapped_column(String(150), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False)
+    error_detail: Mapped[str | None] = mapped_column(String(500))
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class Refund(Base, TimestampMixin):
+    __tablename__ = "refunds"
+    __table_args__ = (
+        UniqueConstraint("operation_key", name="uq_refunds_operation_key"),
+        CheckConstraint("amount >= 0", name="ck_refunds_amount_nonnegative"),
+        CheckConstraint("status IN ('pending', 'completed', 'failed')", name="ck_refunds_status"),
+        Index("ix_refunds_order_status", "order_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"), nullable=False
+    )
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("order_payments.id", ondelete="RESTRICT"), nullable=False
+    )
+    operation_key: Mapped[str] = mapped_column(String(150), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="completed", nullable=False)
+    reference_no: Mapped[str | None] = mapped_column(String(100))
+    refunded_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    refunded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class RefundItem(Base):
+    __tablename__ = "refund_items"
+    __table_args__ = (
+        CheckConstraint("quantity >= 0", name="ck_refund_items_quantity_nonnegative"),
+        CheckConstraint("amount >= 0", name="ck_refund_items_amount_nonnegative"),
+        Index("ix_refund_items_refund_order_item", "refund_id", "order_item_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    refund_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("refunds.id", ondelete="CASCADE"), nullable=False
+    )
+    order_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("order_items.id", ondelete="RESTRICT")
+    )
+    quantity: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+
+
+class IdempotencyRecord(Base):
+    __tablename__ = "idempotency_records"
+    __table_args__ = (
+        UniqueConstraint("scope", "operation_key", name="uq_idempotency_scope_key"),
+        Index("ix_idempotency_scope_expires", "scope", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    scope: Mapped[str] = mapped_column(String(100), nullable=False)
+    operation_key: Mapped[str] = mapped_column(String(150), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    result_entity_type: Mapped[str | None] = mapped_column(String(100))
+    result_entity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    response_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class DeliveryAddress(Base, TimestampMixin):
+    __tablename__ = "delivery_addresses"
+    __table_args__ = (
+        CheckConstraint("latitude BETWEEN -90 AND 90", name="ck_delivery_address_latitude"),
+        CheckConstraint("longitude BETWEEN -180 AND 180", name="ck_delivery_address_longitude"),
+        Index("ix_delivery_addresses_customer", "customer_id"),
+        Index("ix_delivery_addresses_order", "order_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("branches.id", ondelete="SET NULL"), index=True
+    )
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("customers.id", ondelete="SET NULL"), index=True
+    )
+    order_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("orders.id", ondelete="SET NULL"), unique=True
+    )
+    label: Mapped[str | None] = mapped_column(String(100))
+    recipient_name: Mapped[str | None] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(50))
+    address_line1: Mapped[str] = mapped_column(String(300), nullable=False)
+    address_line2: Mapped[str | None] = mapped_column(String(300))
+    village: Mapped[str | None] = mapped_column(String(100))
+    district: Mapped[str | None] = mapped_column(String(100))
+    province: Mapped[str | None] = mapped_column(String(100))
+    postal_code: Mapped[str | None] = mapped_column(String(20))
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
+    delivery_instructions: Mapped[str | None] = mapped_column(Text)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
 class DiningArea(Base, TimestampMixin):
     __tablename__ = "dining_areas"
     __table_args__ = (
@@ -412,7 +855,7 @@ class RestaurantOrder(Base, TimestampMixin):
             name="ck_orders_status",
         ),
         CheckConstraint(
-            "payment_status IN ('unpaid', 'partially_paid', 'paid', 'refunded')",
+            "payment_status IN ('unpaid', 'partially_paid', 'paid', 'refunded', 'partially_refunded')",
             name="ck_orders_payment_status",
         ),
         CheckConstraint(

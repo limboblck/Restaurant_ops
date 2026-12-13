@@ -39,6 +39,12 @@ type DiningTable = {
   capacity: number;
   status: "available" | "occupied" | "reserved" | "cleaning";
   is_active: boolean;
+  active_session?: {
+    id: string;
+    table_id: string;
+    customer_name: string | null;
+    party_size: number;
+  } | null;
 };
 
 type TableQrInfo = {
@@ -95,6 +101,9 @@ export default function TableManagementPage() {
   // QR Code Modal State
   const [qrModalTable, setQrModalTable] = useState<TableQrInfo | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeSourceSessionId, setMergeSourceSessionId] = useState("");
+  const [mergeTargetSessionId, setMergeTargetSessionId] = useState("");
 
   // Load branches
   useEffect(() => {
@@ -310,6 +319,36 @@ export default function TableManagementPage() {
       setSuccess(`ປ່ຽນສະຖານະໂຕະ ${table.table_number} ເປັນ "${STATUS_META[newStatus].label}" ແລ້ວ`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "ປ່ຽນສະຖານະໂຕະບໍ່ສຳເລັດ");
+    }
+  }
+
+  function openMergeModal(sourceTable: DiningTable) {
+    if (!sourceTable.active_session) {
+      setError("ໂຕະນີ້ຍັງບໍ່ມີ session ທີ່ກຳລັງເຮັດວຽກ");
+      return;
+    }
+    setMergeSourceSessionId(sourceTable.active_session.id);
+    setMergeTargetSessionId("");
+    setMergeModalOpen(true);
+  }
+
+  async function handleMergeSessions(event: React.FormEvent) {
+    event.preventDefault();
+    if (!mergeSourceSessionId || !mergeTargetSessionId) return;
+    setSaving(true);
+    setError("");
+    try {
+      await api(`/api/table-sessions/${mergeSourceSessionId}/merge`, {
+        method: "POST",
+        body: JSON.stringify({ target_session_id: mergeTargetSessionId }),
+      });
+      setSuccess("ລວມ session ໂຕະສຳເລັດແລ້ວ");
+      setMergeModalOpen(false);
+      await fetchBranchLayout(selectedBranchId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ລວມ session ບໍ່ສຳເລັດ");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -563,6 +602,15 @@ export default function TableManagementPage() {
                     flexWrap: "wrap",
                   }}
                 >
+                  {table.status === "occupied" && table.active_session && (
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => openMergeModal(table)}
+                    >
+                      <Layers size={14} /> ລວມ Session
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="secondary-button"
@@ -767,6 +815,46 @@ export default function TableManagementPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {mergeModalOpen && (
+        <div className="pos-modal-backdrop" role="dialog" aria-modal="true" onClick={() => setMergeModalOpen(false)}>
+          <form className="pos-modal-card" onSubmit={handleMergeSessions} onClick={(event) => event.stopPropagation()}>
+            <div className="pos-modal-header">
+              <h3>ລວມ Session ໂຕະ</h3>
+              <button type="button" className="icon-button" onClick={() => setMergeModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <label className="branch-field">
+              ເລືອກ Session ປາຍທາງ
+              <select
+                className="branch-select"
+                value={mergeTargetSessionId}
+                onChange={(event) => setMergeTargetSessionId(event.target.value)}
+                required
+              >
+                <option value="">-- ເລືອກໂຕະ --</option>
+                {tables
+                  .filter((table) => table.status === "occupied" && table.active_session)
+                  .filter((table) => table.active_session?.id !== mergeSourceSessionId)
+                  .map((table) => (
+                    <option key={table.id} value={table.active_session?.id}>
+                      ໂຕະ {table.table_number}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <div className="pos-modal-footer">
+              <button type="button" className="secondary-button" onClick={() => setMergeModalOpen(false)}>
+                ຍົກເລີກ
+              </button>
+              <button type="submit" className="primary-button" disabled={saving || !mergeTargetSessionId}>
+                {saving ? "ກຳລັງລວມ..." : "ລວມ Session"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

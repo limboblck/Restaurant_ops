@@ -38,6 +38,7 @@ type SupplierRecord = {
 type InventoryOption = {
   id: string;
   sku: string;
+  barcode?: string | null;
   name_lo: string;
   unit: string;
   current_stock: string | number;
@@ -68,6 +69,18 @@ type PurchaseOrderRecord = {
   ordered_at: string;
   received_at?: string | null;
   items: PurchaseOrderItemRecord[];
+};
+
+type PurchaseReport = {
+  branch_id: string;
+  date_from?: string | null;
+  date_to?: string | null;
+  supplier_id?: string | null;
+  status_filter: string;
+  order_count: number;
+  total_amount: string | number;
+  by_status: Array<{ key: string; label: string; order_count: number; total_amount: string | number }>;
+  by_supplier: Array<{ key: string; label: string; order_count: number; total_amount: string | number }>;
 };
 
 type SupplierFormState = {
@@ -122,12 +135,14 @@ function formatDateTime(iso?: string | null): string {
 }
 
 export default function PurchasingPage() {
-  const [activeTab, setActiveTab] = useState<"orders" | "suppliers">("orders");
+  const [activeTab, setActiveTab] = useState<"orders" | "suppliers" | "reports">("orders");
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState("");
 
   const [suppliers, setSuppliers] = useState<SupplierRecord[]>([]);
   const [orders, setOrders] = useState<PurchaseOrderRecord[]>([]);
+  const [report, setReport] = useState<PurchaseReport | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
   const [inventoryItems, setInventoryItems] = useState<InventoryOption[]>([]);
 
   const [statusFilter, setStatusFilter] = useState("all");
@@ -152,6 +167,11 @@ export default function PurchasingPage() {
 
   // PO Detail Modal
   const [detailPO, setDetailPO] = useState<PurchaseOrderRecord | null>(null);
+  const [poBarcode, setPoBarcode] = useState("");
+  const [reportSupplierId, setReportSupplierId] = useState("all");
+  const [reportDateFrom, setReportDateFrom] = useState("");
+  const [reportDateTo, setReportDateTo] = useState("");
+  const [reportStatus, setReportStatus] = useState("all");
 
   useEffect(() => {
     let active = true;
@@ -207,6 +227,33 @@ export default function PurchasingPage() {
       void loadBranchData(selectedBranchId);
     }
   }, [selectedBranchId]);
+
+  useEffect(() => {
+    if (!selectedBranchId || activeTab !== "reports") return;
+    const params = new URLSearchParams({ branch_id: selectedBranchId, status_filter: reportStatus });
+    if (reportSupplierId !== "all") params.set("supplier_id", reportSupplierId);
+    if (reportDateFrom) params.set("date_from", reportDateFrom);
+    if (reportDateTo) params.set("date_to", reportDateTo);
+    let active = true;
+    setReportLoading(true);
+    api<PurchaseReport>(`/api/purchasing/reports/summary?${params.toString()}`)
+      .then((result) => {
+        if (active) {
+          setReport(result);
+          setError("");
+          setReportLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "ໂຫຼດລາຍງານບໍ່ສຳເລັດ");
+          setReportLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchId, activeTab, reportSupplierId, reportDateFrom, reportDateTo, reportStatus]);
 
   // --- Supplier Handlers ---
   function openCreateSupplier() {
@@ -298,6 +345,7 @@ export default function PurchasingPage() {
     const activeSuppliers = suppliers.filter((s) => s.is_active);
     setPoSupplierId(activeSuppliers[0]?.id || "");
     setPoNotes("");
+    setPoBarcode("");
     setReceiveImmediately(false);
     if (inventoryItems.length > 0) {
       setPoLines([
@@ -371,6 +419,33 @@ function addPOLine() {
 
   function removePOLine(index: number) {
     setPoLines((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  async function addItemByBarcode() {
+    const code = poBarcode.trim();
+    if (!selectedBranchId || !code) return;
+    setModalError("");
+    try {
+      const found = await api<InventoryOption>(
+        `/api/inventory/lookup?branch_id=${encodeURIComponent(selectedBranchId)}&code=${encodeURIComponent(code)}`,
+      );
+      if (!inventoryItems.some((item) => item.id === found.id)) {
+        throw new Error("ລາຍການນີ້ບໍ່ຢູ່ໃນສາງທີ່ເລືອກ");
+      }
+      const existingIndex = poLines.findIndex((line) => line.inventory_item_id === found.id);
+      if (existingIndex >= 0) {
+        const existing = poLines[existingIndex];
+        updatePOLine(existingIndex, { quantity: String((Number(existing.quantity) || 0) + 1) });
+      } else {
+        setPoLines((previous) => [
+          ...previous,
+          { inventory_item_id: found.id, quantity: "1", unit_cost: String(found.unit_cost || 0) },
+        ]);
+      }
+      setPoBarcode("");
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : "ຄົ້ນຫາ Barcode ບໍ່ສຳເລັດ");
+    }
   }
 
   async function handleCreatePO(event: React.FormEvent) {
@@ -543,6 +618,13 @@ function addPOLine() {
           >
             <Truck size={15} /> ຜູ້ສະໜອງ ({suppliers.length})
           </button>
+          <button
+            type="button"
+            className={`user-check-pill ${activeTab === "reports" ? "checked" : ""}`}
+            onClick={() => setActiveTab("reports")}
+          >
+            <FileText size={15} /> ລາຍງານຈັດຊື້
+          </button>
           {activeTab === "orders" && (
             <>
               <span className="branch-pill">ລໍຖ້າຮັບສິນຄ້າ: <strong>{orderedCount}</strong></span>
@@ -565,19 +647,36 @@ function addPOLine() {
             </select>
           )}
 
-          <div className="branch-search-box">
-            <Search size={17} />
-            <input
-              type="text"
-              placeholder={
-                activeTab === "orders"
-                  ? "ຄົ້ນຫາເລກທີ PO ຫຼື ຜູ້ສະໜອງ..."
-                  : "ຄົ້ນຫາຊື່ຜູ້ສະໜອງ ຫຼື ເບີໂທ..."
-              }
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+          {activeTab !== "reports" ? (
+            <div className="branch-search-box">
+              <Search size={17} />
+              <input
+                type="text"
+                placeholder={
+                  activeTab === "orders"
+                    ? "ຄົ້ນຫາເລກທີ PO ຫຼື ຜູ້ສະໜອງ..."
+                    : "ຄົ້ນຫາຊື່ຜູ້ສະໜອງ ຫຼື ເບີໂທ..."
+                }
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          ) : (
+            <>
+              <input aria-label="ວັນທີເລີ່ມ" className="user-role-filter" type="date" value={reportDateFrom} onChange={(event) => setReportDateFrom(event.target.value)} />
+              <input aria-label="ວັນທີສິ້ນສຸດ" className="user-role-filter" type="date" value={reportDateTo} onChange={(event) => setReportDateTo(event.target.value)} />
+              <select className="user-role-filter" value={reportSupplierId} onChange={(event) => setReportSupplierId(event.target.value)}>
+                <option value="all">ຜູ້ສະໜອງທັງໝົດ</option>
+                {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
+              </select>
+              <select className="user-role-filter" value={reportStatus} onChange={(event) => setReportStatus(event.target.value)}>
+                <option value="all">ທຸກສະຖານະ</option>
+                <option value="ordered">ລໍຖ້າຮັບ</option>
+                <option value="received">ຮັບແລ້ວ</option>
+                <option value="cancelled">ຍົກເລີກ</option>
+              </select>
+            </>
+          )}
         </div>
       </section>
 
@@ -686,12 +785,12 @@ function addPOLine() {
             </div>
           </div>
         )
-      ) : filteredSuppliers.length === 0 ? (
+      ) : activeTab === "suppliers" && filteredSuppliers.length === 0 ? (
         <div className="report-card" style={{ alignItems: "center", padding: "3rem 1rem" }}>
           <Truck size={40} color="#9ca3af" />
           <p className="report-empty-text">ຍັງບໍ່ມີລາຍຊື່ຜູ້ສະໜອງ</p>
         </div>
-      ) : (
+      ) : activeTab === "suppliers" ? (
         <section className="users-grid">
           {filteredSuppliers.map((sup) => (
             <article
@@ -751,6 +850,56 @@ function addPOLine() {
             </article>
           ))}
         </section>
+      ) : reportLoading ? (
+        <div className="pos-loading">ກຳລັງໂຫຼດລາຍງານການຈັດຊື້...</div>
+      ) : report ? (
+        <div style={{ display: "grid", gap: "1rem" }}>
+          <div className="branch-stats-pills">
+            <span className="branch-pill">ຈຳນວນໃບສັ່ງຊື້: <strong>{report.order_count}</strong></span>
+            <span className="branch-pill active">ຍອດລວມ: <strong>{formatLAK(report.total_amount)}</strong></span>
+          </div>
+          <div className="report-card" style={{ padding: 0, overflow: "hidden" }}>
+            <div className="report-table-wrap">
+              <table className="report-table">
+                <thead><tr><th>ສະຖານະ</th><th style={{ textAlign: "right" }}>ຈຳນວນ PO</th><th style={{ textAlign: "right" }}>ຍອດລວມ</th></tr></thead>
+                <tbody>
+                  {report.by_status.length === 0 ? (
+                    <tr><td colSpan={3}>ບໍ່ມີຂໍ້ມູນຕາມຕົວກອງ</td></tr>
+                  ) : report.by_status.map((bucket) => (
+                    <tr key={bucket.key}>
+                      <td>{bucket.key === "ordered" ? "ລໍຖ້າຮັບ" : bucket.key === "received" ? "ຮັບແລ້ວ" : "ຍົກເລີກ"}</td>
+                      <td style={{ textAlign: "right" }}>{bucket.order_count}</td>
+                      <td style={{ textAlign: "right" }}>{formatLAK(bucket.total_amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div className="report-card" style={{ padding: 0, overflow: "hidden" }}>
+            <div className="report-table-wrap">
+              <table className="report-table">
+                <thead><tr><th>ຜູ້ສະໜອງ</th><th style={{ textAlign: "right" }}>ຈຳນວນ PO</th><th style={{ textAlign: "right" }}>ຍອດລວມ</th></tr></thead>
+                <tbody>
+                  {report.by_supplier.length === 0 ? (
+                    <tr><td colSpan={3}>ບໍ່ມີຂໍ້ມູນຕາມຕົວກອງ</td></tr>
+                  ) : report.by_supplier.map((bucket) => (
+                    <tr key={bucket.key}>
+                      <td>{bucket.label}</td>
+                      <td style={{ textAlign: "right" }}>{bucket.order_count}</td>
+                      <td style={{ textAlign: "right" }}>{formatLAK(bucket.total_amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="report-card" style={{ alignItems: "center", padding: "3rem 1rem" }}>
+          <FileText size={40} color="#9ca3af" />
+          <p className="report-empty-text">ບໍ່ພົບຂໍ້ມູນລາຍງານ</p>
+        </div>
       )}
 
       {/* Create / Edit Supplier Modal */}
@@ -927,6 +1076,24 @@ function addPOLine() {
                 </div>
               ) : (
                 <div style={{ marginTop: "0.75rem" }}>
+                  <div className="branch-search-box" style={{ marginBottom: "0.75rem" }}>
+                    <Search size={17} />
+                    <input
+                      type="text"
+                      placeholder="ສະແກນ Barcode / ປ້ອນ SKU ເພື່ອເພີ່ມລາຍການ..."
+                      value={poBarcode}
+                      onChange={(event) => setPoBarcode(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void addItemByBarcode();
+                        }
+                      }}
+                    />
+                    <button type="button" className="secondary-button" onClick={() => void addItemByBarcode()}>
+                      ເພີ່ມ
+                    </button>
+                  </div>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
                     <strong>ລາຍການວັດຖຸດິບທີ່ສັ່ງຊື້ ({poLines.length} ລາຍການ)</strong>
                     <button

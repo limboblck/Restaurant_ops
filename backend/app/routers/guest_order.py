@@ -9,7 +9,7 @@ from sqlalchemy import Boolean, ForeignKey, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.types import Uuid
 
-from app.database import Base, engine, get_db
+from app.database import Base, get_db
 from app.dependencies import get_current_user
 from app.models import (
     Branch,
@@ -42,9 +42,6 @@ class TableQrToken(Base):
     )
     token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-
-
-Base.metadata.create_all(bind=engine, tables=[TableQrToken.__table__])
 
 
 # --- Schemas ---

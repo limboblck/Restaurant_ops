@@ -27,6 +27,7 @@ from app.schemas import (
     DiningTableSessionHistoryOut,
     DiningTableSessionOpen,
     DiningTableSessionOut,
+    DiningTableSessionMerge,
     DiningTableSessionTransfer,
     DiningTableStatus,
     DiningTableStatusHistoryOut,
@@ -764,6 +765,93 @@ def transfer_dining_table_session(
     )
     db.refresh(table_session)
     return session_out(table_session)
+
+
+@router.post(
+    "/table-sessions/{session_id}/merge",
+    response_model=DiningTableSessionOut,
+)
+def merge_dining_table_sessions(
+    session_id: uuid.UUID,
+    payload: DiningTableSessionMerge,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tables.manage")),
+):
+    source = get_session(db, session_id, current_user, lock=True)
+    target = get_session(db, payload.target_session_id, current_user, lock=True)
+    if source.closed_at is not None or target.closed_at is not None:
+        raise HTTPException(status_code=409, detail="Closed sessions cannot be merged")
+    if source.id == target.id:
+        raise HTTPException(status_code=409, detail="A session cannot be merged with itself")
+
+    source_table = get_table(db, source.table_id, current_user, lock=True)
+    target_table = get_table(db, target.table_id, current_user, lock=True)
+    if source_table.branch_id != target_table.branch_id:
+        raise HTTPException(status_code=400, detail="Sessions can only merge within the same branch")
+
+    source_orders = db.scalars(
+        select(RestaurantOrder)
+        .where(
+            RestaurantOrder.table_session_id == source.id,
+            RestaurantOrder.status != "cancelled",
+        )
+        .with_for_update()
+    ).all()
+    for order in source_orders:
+        order.table_session_id = target.id
+        order.updated_by = current_user.id
+
+    source.closed_at = datetime.now(timezone.utc)
+    source.closed_by = current_user.id
+    add_status_history(
+        db,
+        source_table,
+        DiningTableStatus.AVAILABLE,
+        current_user,
+        reason="Session merged into another table",
+        session_id=source.id,
+    )
+    add_status_history(
+        db,
+        target_table,
+        DiningTableStatus.OCCUPIED,
+        current_user,
+        reason="Session merged from another table",
+        session_id=target.id,
+    )
+    add_session_history(
+        db,
+        source,
+        "merged",
+        current_user,
+        from_table_id=source_table.id,
+        to_table_id=target_table.id,
+        details={"target_session_id": str(target.id), "order_count": len(source_orders)},
+    )
+    add_session_history(
+        db,
+        target,
+        "merged_in",
+        current_user,
+        from_table_id=source_table.id,
+        to_table_id=target_table.id,
+        details={"source_session_id": str(source.id), "order_count": len(source_orders)},
+    )
+    audit(
+        db,
+        current_user,
+        "tables.session.merged",
+        "dining_table_session",
+        source.id,
+        {
+            "source_session_id": str(source.id),
+            "target_session_id": str(target.id),
+            "order_count": len(source_orders),
+        },
+    )
+    db.commit()
+    db.refresh(target)
+    return session_out(target)
 
 
 @router.post(

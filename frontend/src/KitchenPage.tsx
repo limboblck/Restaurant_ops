@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { API_URL, api } from "./api";
+import { nextReconnectDelay, shouldReconnectKitchenSocket } from "./websocketReconnect";
 
 type Branch = {
   id: string;
@@ -240,41 +241,77 @@ export default function KitchenPage() {
 
   useEffect(() => {
     if (!branchId) return;
+    reconnectRef.current = 1000;
     let disposed = false;
     let socket: WebSocket | undefined;
-    let retryTimer: ReturnType<typeof setTimeout>;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let stableTimer: ReturnType<typeof setTimeout> | undefined;
     const token = localStorage.getItem("pos_token");
     const url = `${API_URL.replace(/^http/, "ws")}/api/kitchen/ws?branch_id=${encodeURIComponent(branchId)}${stationFilter ? `&station_id=${encodeURIComponent(stationFilter)}` : ""}`;
+    function scheduleReconnect() {
+      if (disposed || retryTimer !== undefined) return;
+      const delay = nextReconnectDelay(reconnectRef.current);
+      reconnectRef.current = Math.min(reconnectRef.current * 2, 15000);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        connect();
+      }, delay);
+    }
     function connect() {
       if (disposed || !token) return;
-      socket = new WebSocket(url, ["bearer", token]);
-      socket.onopen = () => {
-        setConnected(true);
-        reconnectRef.current = 1000;
-        void loadTicketsRef.current().catch((loadError) => setError(messageOf(loadError)));
-      };
-      socket.onmessage = (event) => {
-        try {
-          const payload = JSON.parse(event.data) as { type?: string };
-          if (payload.type !== "connected") {
-            void loadTicketsRef.current().catch((loadError) => setError(messageOf(loadError)));
+      try {
+        const connection = new WebSocket(url, ["bearer", token]);
+        socket = connection;
+        connection.onopen = () => {
+          if (disposed) {
+            connection.close();
+            return;
           }
-        } catch {
-          setError("ໄດ້ຮັບຂໍ້ມູນຄົວທີ່ບໍ່ຖືກຕ້ອງ");
-        }
-      };
-      socket.onerror = () => setConnected(false);
-      socket.onclose = () => {
+          setConnected(true);
+          if (stableTimer !== undefined) clearTimeout(stableTimer);
+          stableTimer = setTimeout(() => {
+            if (!disposed && socket === connection) reconnectRef.current = 1000;
+          }, 10_000);
+          void loadTicketsRef.current().catch((loadError) => setError(messageOf(loadError)));
+        };
+        connection.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data) as { type?: string };
+            if (payload.type !== "connected") {
+              void loadTicketsRef.current().catch((loadError) => setError(messageOf(loadError)));
+            }
+          } catch {
+            setError("ໄດ້ຮັບຂໍ້ມູນຄົວທີ່ບໍ່ຖືກຕ້ອງ");
+          }
+        };
+        connection.onerror = () => setConnected(false);
+        connection.onclose = (event) => {
+          if (socket === connection) socket = undefined;
+          if (stableTimer !== undefined) {
+            clearTimeout(stableTimer);
+            stableTimer = undefined;
+          }
+          setConnected(false);
+          if (disposed) return;
+          if (!shouldReconnectKitchenSocket(event.code)) {
+            if (event.code === 4401) setError("ເຊດຊັນໝົດອາຍຸ ກະລຸນາເຂົ້າລະບົບໃໝ່");
+            else if (event.code === 4403) setError("ບໍ່ມີສິດເຂົ້າເຖິງຄົວ");
+            else if (event.code === 4404) setError("ບໍ່ພົບສາຂາທີ່ເລືອກ");
+            return;
+          }
+          scheduleReconnect();
+        };
+      } catch (connectionError) {
         setConnected(false);
-        if (disposed) return;
-        retryTimer = setTimeout(connect, reconnectRef.current);
-        reconnectRef.current = Math.min(reconnectRef.current * 2, 15000);
-      };
+        setError(messageOf(connectionError));
+        scheduleReconnect();
+      }
     }
     connect();
     return () => {
       disposed = true;
-      clearTimeout(retryTimer);
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      if (stableTimer !== undefined) clearTimeout(stableTimer);
       socket?.close();
       setConnected(false);
     };

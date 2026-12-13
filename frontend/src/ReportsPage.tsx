@@ -11,7 +11,7 @@ import {
   ShoppingBag,
   TrendingUp,
 } from "lucide-react";
-import { api } from "./api";
+import { api, downloadFile } from "./api";
 
 type Branch = {
   id: string;
@@ -19,7 +19,7 @@ type Branch = {
   code: string;
 };
 
-type SalesPeriodType = "daily" | "monthly" | "yearly";
+type SalesPeriodType = "daily" | "weekly" | "monthly" | "yearly";
 
 type SalesBreakdownPoint = {
   label: string;
@@ -41,6 +41,34 @@ type SalesTopItemSummary = {
   total_revenue: string;
 };
 
+type SalesCashierSummary = {
+  cashier_id: string;
+  cashier_name: string;
+  payment_count: number;
+  order_count: number;
+  total_amount: string;
+};
+
+type SalesCashShiftSummary = {
+  shift_id: string;
+  shift_number: string;
+  status: string;
+  opened_by_name: string;
+  closed_by_name: string | null;
+  opened_at: string;
+  closed_at: string | null;
+  opening_cash: string;
+  expected_cash: string | null;
+  counted_cash: string | null;
+  variance_cash: string | null;
+};
+
+type ReportOptions = {
+  cashiers: { id: string; name: string }[];
+  categories: { id: string; name_lo: string; name_en: string }[];
+  menu_items: { id: string; category_id: string; name_lo: string; name_en: string }[];
+};
+
 type SalesReport = {
   period: SalesPeriodType;
   date_label: string;
@@ -56,10 +84,33 @@ type SalesReport = {
   by_order_type: Record<string, string>;
   trend: SalesBreakdownPoint[];
   top_items: SalesTopItemSummary[];
+  by_cashier: SalesCashierSummary[];
+  refund_summary: { count: number; total_amount: string };
+  cash_shifts: SalesCashShiftSummary[];
+};
+
+type ProfitLossReport = {
+  period: SalesPeriodType;
+  date_label: string;
+  paid_order_count: number;
+  gross_sales: string;
+  discounts: string;
+  refunds: string;
+  refunded_tax: string;
+  service_charge: string;
+  delivery_fee: string;
+  tax_collected: string;
+  recognized_revenue: string;
+  cost_of_goods_sold: string;
+  gross_profit: string;
+  unpriced_ingredient_count: number;
+  orders_missing_stock_snapshot: number;
+  cogs_complete: boolean;
 };
 
 const PERIOD_LABELS: Record<SalesPeriodType, string> = {
   daily: "ປະຈຳວັນ",
+  weekly: "ປະຈຳອາທິດ",
   monthly: "ປະຈຳເດືອນ",
   yearly: "ປະຈຳປີ",
 };
@@ -105,12 +156,43 @@ export default function ReportsPage() {
   const [dailyDate, setDailyDate] = useState(defaults.daily);
   const [monthlyDate, setMonthlyDate] = useState(defaults.monthly);
   const [yearlyDate, setYearlyDate] = useState(defaults.yearly);
+  const [options, setOptions] = useState<ReportOptions>({
+    cashiers: [],
+    categories: [],
+    menu_items: [],
+  });
+  const [cashierId, setCashierId] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("");
+  const [categoryId, setCategoryId] = useState("");
+  const [menuItemId, setMenuItemId] = useState("");
   const [report, setReport] = useState<SalesReport | null>(null);
+  const [profitLoss, setProfitLoss] = useState<ProfitLossReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [downloading, setDownloading] = useState("");
 
   const activeDateParam =
-    period === "daily" ? dailyDate : period === "monthly" ? monthlyDate : yearlyDate;
+    period === "daily" || period === "weekly"
+      ? dailyDate
+      : period === "monthly"
+        ? monthlyDate
+        : yearlyDate;
+  const reportParams = useMemo(() => {
+    const params = new URLSearchParams({
+      branch_id: branchId,
+      period,
+      date: activeDateParam,
+    });
+    if (cashierId) params.set("cashier_id", cashierId);
+    if (paymentMethod) params.set("payment_method", paymentMethod);
+    if (categoryId) params.set("category_id", categoryId);
+    if (menuItemId) params.set("menu_item_id", menuItemId);
+    return params;
+  }, [branchId, period, activeDateParam, cashierId, paymentMethod, categoryId, menuItemId]);
+  const profitLossParams = useMemo(
+    () => new URLSearchParams({ branch_id: branchId, period, date: activeDateParam }),
+    [branchId, period, activeDateParam],
+  );
 
   useEffect(() => {
     let active = true;
@@ -131,16 +213,39 @@ export default function ReportsPage() {
   }, []);
 
   useEffect(() => {
+    if (!branchId) return;
+    let active = true;
+    async function loadOptions() {
+      try {
+        const result = await api<ReportOptions>(
+          `/api/reports/options?branch_id=${encodeURIComponent(branchId)}`,
+        );
+        if (active) setOptions(result);
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : "ໂຫຼດຕົວກອງບໍ່ສຳເລັດ");
+      }
+    }
+    void loadOptions();
+    return () => {
+      active = false;
+    };
+  }, [branchId]);
+
+  useEffect(() => {
     if (!branchId || !activeDateParam) return;
     let active = true;
     async function loadReport() {
       setLoading(true);
       setError("");
       try {
-        const result = await api<SalesReport>(
-          `/api/reports/sales?branch_id=${encodeURIComponent(branchId)}&period=${period}&date=${encodeURIComponent(activeDateParam)}`,
-        );
-        if (active) setReport(result);
+        const [salesResult, profitLossResult] = await Promise.all([
+          api<SalesReport>(`/api/reports/sales?${reportParams.toString()}`),
+          api<ProfitLossReport>(`/api/reports/profit-loss?${profitLossParams.toString()}`),
+        ]);
+        if (active) {
+          setReport(salesResult);
+          setProfitLoss(profitLossResult);
+        }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : "ໂຫຼດລາຍງານບໍ່ສຳເລັດ");
       } finally {
@@ -151,7 +256,26 @@ export default function ReportsPage() {
     return () => {
       active = false;
     };
-  }, [branchId, period, activeDateParam]);
+  }, [branchId, period, activeDateParam, reportParams, profitLossParams]);
+
+  async function downloadReport(kind: "sales" | "profit-loss", format: "xlsx" | "pdf") {
+    if (!report || !profitLoss) return;
+    const key = `${kind}-${format}`;
+    setDownloading(key);
+    setError("");
+    try {
+      const params = kind === "sales" ? reportParams : profitLossParams;
+      const datePart = activeDateParam.replace(/[^0-9-]/g, "_");
+      await downloadFile(
+        `/api/reports/${kind}/export.${format}?${params.toString()}`,
+        `${kind}_${datePart}.${format}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ດາວໂຫຼດລາຍງານບໍ່ສຳເລັດ");
+    } finally {
+      setDownloading("");
+    }
+  }
 
   const maxTrendSales = useMemo(() => {
     if (!report?.trend.length) return 1;
@@ -163,6 +287,10 @@ export default function ReportsPage() {
     const currentYear = new Date().getFullYear();
     return Array.from({ length: 6 }, (_, i) => String(currentYear - i));
   }, []);
+  const menuItemOptions = useMemo(
+    () => options.menu_items.filter((item) => !categoryId || item.category_id === categoryId),
+    [options, categoryId],
+  );
 
   return (
     <main className="reports-page">
@@ -186,6 +314,38 @@ export default function ReportsPage() {
               <ChevronDown size={16} />
             </span>
           </label>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!report || !profitLoss || !!downloading}
+            onClick={() => void downloadReport("sales", "xlsx")}
+          >
+            {downloading === "sales-xlsx" ? "..." : "Excel"}
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!report || !profitLoss || !!downloading}
+            onClick={() => void downloadReport("sales", "pdf")}
+          >
+            {downloading === "sales-pdf" ? "..." : "PDF"}
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!report || !profitLoss || !!downloading}
+            onClick={() => void downloadReport("profit-loss", "xlsx")}
+          >
+            ກຳໄລ Excel
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!report || !profitLoss || !!downloading}
+            onClick={() => void downloadReport("profit-loss", "pdf")}
+          >
+            ກຳໄລ PDF
+          </button>
           <button type="button" className="secondary-button" onClick={() => window.print()}>
             <Printer size={16} /> ພິມລາຍງານ
           </button>
@@ -195,7 +355,7 @@ export default function ReportsPage() {
       {/* Filter Bar */}
       <section className="report-filter-bar no-print">
         <div className="pos-type-buttons" role="group" aria-label="ປະເພດລາຍງານ">
-          {(["daily", "monthly", "yearly"] as const).map((p) => (
+          {(["daily", "weekly", "monthly", "yearly"] as const).map((p) => (
             <button
               type="button"
               key={p}
@@ -209,7 +369,7 @@ export default function ReportsPage() {
 
         <div className="report-date-picker">
           <Calendar size={17} />
-          {period === "daily" && (
+          {(period === "daily" || period === "weekly") && (
             <input
               type="date"
               value={dailyDate}
@@ -233,6 +393,64 @@ export default function ReportsPage() {
             </select>
           )}
         </div>
+        <label className="pos-select-field">
+          ພະນັກງານຮັບເງິນ
+          <span className="pos-select-wrap">
+            <select value={cashierId} onChange={(e) => setCashierId(e.target.value)}>
+              <option value="">ທຸກຄົນ</option>
+              {options.cashiers.map((cashier) => (
+                <option key={cashier.id} value={cashier.id}>{cashier.name}</option>
+              ))}
+            </select>
+            <ChevronDown size={16} />
+          </span>
+        </label>
+        <label className="pos-select-field">
+          ວິທີຊຳລະ
+          <span className="pos-select-wrap">
+            <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+              <option value="">ທຸກວິທີ</option>
+              <option value="CASH">ເງິນສົດ</option>
+              <option value="QR_TRANSFER">ໂອນ / QR</option>
+              <option value="CARD">ບັດ</option>
+            </select>
+            <ChevronDown size={16} />
+          </span>
+        </label>
+        <label className="pos-select-field">
+          ໝວດໝູ່
+          <span className="pos-select-wrap">
+            <select
+              value={categoryId}
+              onChange={(e) => {
+                setCategoryId(e.target.value);
+                setMenuItemId("");
+              }}
+            >
+              <option value="">ທຸກໝວດໝູ່</option>
+              {options.categories.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {category.name_lo} ({category.name_en})
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={16} />
+          </span>
+        </label>
+        <label className="pos-select-field">
+          ເມນູ
+          <span className="pos-select-wrap">
+            <select value={menuItemId} onChange={(e) => setMenuItemId(e.target.value)}>
+              <option value="">ທຸກເມນູ</option>
+              {menuItemOptions.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name_lo} ({item.name_en})
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={16} />
+          </span>
+        </label>
       </section>
 
       {error && (
@@ -298,6 +516,8 @@ export default function ReportsPage() {
                 <h3>
                   {period === "daily"
                     ? "ຍອດຂາຍແຍກຕາມຊົ່ວໂມງ"
+                    : period === "weekly"
+                      ? "ຍອດຂາຍແຍກຕາມວັນ"
                     : period === "monthly"
                       ? "ຍອດຂາຍແຍກຕາມວັນທີ"
                       : "ຍອດຂາຍແຍກຕາມເດືອນ"}
@@ -392,6 +612,10 @@ export default function ReportsPage() {
                   <span>ຄ່າຈັດສົ່ງ</span>
                   <span>{formatLAK(report.total_delivery_fee)}</span>
                 </div>
+                <div className="report-breakdown-row">
+                  <span>ຈຳນວນຄືນເງິນ ({report.refund_summary.count})</span>
+                  <span>{formatLAK(report.refund_summary.total_amount)}</span>
+                </div>
               </div>
             </article>
           </section>
@@ -434,6 +658,132 @@ export default function ReportsPage() {
               </div>
             )}
           </section>
+
+          <section className="report-main-grid">
+            <article className="report-card">
+              <header>
+                <h3>ຍອດຊຳລະຕາມພະນັກງານ</h3>
+              </header>
+              {report.by_cashier.length === 0 ? (
+                <p className="report-empty-text">ບໍ່ມີຂໍ້ມູນພະນັກງານໃນຊ່ວງນີ້</p>
+              ) : (
+                <div className="report-table-wrap">
+                  <table className="report-table">
+                    <thead>
+                      <tr>
+                        <th>ພະນັກງານ</th>
+                        <th className="num">ຈຳນວນບິນ</th>
+                        <th className="num">ຈຳນວນການຊຳລະ</th>
+                        <th className="num">ຍອດຊຳລະ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.by_cashier.map((cashier) => (
+                        <tr key={cashier.cashier_id}>
+                          <td>{cashier.cashier_name}</td>
+                          <td className="num">{cashier.order_count.toLocaleString("lo-LA")}</td>
+                          <td className="num">{cashier.payment_count.toLocaleString("lo-LA")}</td>
+                          <td className="num"><strong>{formatLAK(cashier.total_amount)}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </article>
+
+            <article className="report-card">
+              <header>
+                <h3>ກະເງິນ ແລະ ການປິດກະ</h3>
+              </header>
+              {report.cash_shifts.length === 0 ? (
+                <p className="report-empty-text">ບໍ່ມີຂໍ້ມູນກະເງິນໃນຊ່ວງນີ້</p>
+              ) : (
+                <div className="report-table-wrap">
+                  <table className="report-table">
+                    <thead>
+                      <tr>
+                        <th>ເລກກະ / ສະຖານະ</th>
+                        <th>ເປີດໂດຍ</th>
+                        <th className="num">ຄາດໝາຍ</th>
+                        <th className="num">ນັບໄດ້</th>
+                        <th className="num">ຜິດດ່ຽງ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.cash_shifts.map((shift) => (
+                        <tr key={shift.shift_id}>
+                          <td>{shift.shift_number} ({shift.status === "open" ? "ເປີດ" : "ປິດ"})</td>
+                          <td>{shift.opened_by_name}</td>
+                          <td className="num">{formatLAK(shift.expected_cash ?? shift.opening_cash)}</td>
+                          <td className="num">{shift.counted_cash ? formatLAK(shift.counted_cash) : "—"}</td>
+                          <td className="num">{shift.variance_cash ? formatLAK(shift.variance_cash) : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </article>
+          </section>
+
+          {profitLoss && (
+            <section className="report-card">
+              <header>
+                <h3>ສະຫຼຸບກຳໄລຂັ້ນຕົ້ນ ({profitLoss.date_label})</h3>
+                <span>{profitLoss.cogs_complete ? "ຕົ້ນທຶນຄົບຖ້ວນ" : "ກວດສອບຂໍ້ມູນຕົ້ນທຶນ"}</span>
+              </header>
+              <div className="report-breakdown-list report-tax-summary">
+                <div className="report-breakdown-row">
+                  <span>ຍອດຂາຍລວມ</span>
+                  <strong>{formatLAK(profitLoss.gross_sales)}</strong>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ສ່ວນຫຼຸດ / ປັບຫຼຸດ</span>
+                  <span>-{formatLAK(profitLoss.discounts)}</span>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ຄືນເງິນ</span>
+                  <span>-{formatLAK(profitLoss.refunds)}</span>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ພາສີຈາກຄືນເງິນ (ປັນສ່ວນ)</span>
+                  <span>{formatLAK(profitLoss.refunded_tax)}</span>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ຄ່າບໍລິການ</span>
+                  <span>{formatLAK(profitLoss.service_charge)}</span>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ຄ່າຈັດສົ່ງ</span>
+                  <span>{formatLAK(profitLoss.delivery_fee)}</span>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ພາສີ (ບໍ່ນັບເປັນລາຍຮັບ)</span>
+                  <span>{formatLAK(profitLoss.tax_collected)}</span>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ລາຍຮັບຮັບຮູ້</span>
+                  <strong>{formatLAK(profitLoss.recognized_revenue)}</strong>
+                </div>
+                <div className="report-breakdown-row">
+                  <span>ຕົ້ນທຶນວັດຖຸດິບ</span>
+                  <span>-{formatLAK(profitLoss.cost_of_goods_sold)}</span>
+                </div>
+                <div className="report-breakdown-row">
+                  <strong>ກຳໄລຂັ້ນຕົ້ນ</strong>
+                  <strong>{formatLAK(profitLoss.gross_profit)}</strong>
+                </div>
+              </div>
+              {!profitLoss.cogs_complete && (
+                <p className="report-empty-text">
+                  ມີວັດຖຸດິບຂາດລາຄາ {profitLoss.unpriced_ingredient_count} ລາຍການ
+                  ແລະອໍເດີຂາດປະຫວັດສະຕັອກ {profitLoss.orders_missing_stock_snapshot} ບິນ;
+                  ກຳໄລອາດບໍ່ຄົບຖ້ວນ.
+                </p>
+              )}
+            </section>
+          )}
         </>
       ) : null}
     </main>

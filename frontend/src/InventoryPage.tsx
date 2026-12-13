@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeftRight,
   ArrowDownCircle,
   ArrowUpCircle,
   CheckCircle2,
+  Download,
   Edit3,
   History,
   Package,
@@ -13,7 +15,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { api } from "./api";
+import { api, downloadFile } from "./api";
 
 type BranchOption = {
   id: string;
@@ -26,6 +28,7 @@ type InventoryItemRecord = {
   restaurant_id: string;
   branch_id: string;
   sku: string;
+  barcode: string | null;
   name_lo: string;
   name_en?: string | null;
   category: string;
@@ -55,6 +58,7 @@ type MovementRecord = {
 
 type ItemFormState = {
   sku: string;
+  barcode: string;
   name_lo: string;
   name_en: string;
   category: string;
@@ -66,8 +70,31 @@ type ItemFormState = {
   is_active: boolean;
 };
 
+type TransferRecord = {
+  id: string;
+  source_branch_id: string;
+  destination_branch_id: string;
+  status: "draft" | "in_transit" | "received" | "cancelled";
+  note?: string | null;
+  created_at: string;
+  items: Array<{
+    source_inventory_item_id: string;
+    destination_inventory_item_id: string;
+    sku: string;
+    name_lo: string;
+    unit: string;
+    quantity: string | number;
+  }>;
+};
+
+type TransferLineDraft = {
+  source_inventory_item_id: string;
+  quantity: string;
+};
+
 const EMPTY_FORM: ItemFormState = {
   sku: "",
+  barcode: "",
   name_lo: "",
   name_en: "",
   category: "ຊີ້ນສັດ ແລະ ອາຫານທະເລ",
@@ -118,6 +145,8 @@ function formatDateTime(iso: string): string {
 function movementLabel(type: string): { text: string; color: string; bg: string } {
   if (type === "stock_in") return { text: "ຮັບເຂົ້າສາງ", color: "#166534", bg: "#dcfce7" };
   if (type === "stock_out") return { text: "ເບີກອອກໃຊ້", color: "#0369a1", bg: "#e0f2fe" };
+  if (type === "stock_transfer_in") return { text: "ຮັບໂອນເຂົ້າ", color: "#166534", bg: "#dcfce7" };
+  if (type === "stock_transfer_out") return { text: "ໂອນອອກ", color: "#0369a1", bg: "#e0f2fe" };
   if (type === "waste") return { text: "ຂອງເສຍ / ໝົດອາຍຸ", color: "#b91c1c", bg: "#fee2e2" };
   return { text: "ປັບຍອດນັບຈິງ", color: "#b45309", bg: "#fef3c7" };
 }
@@ -126,6 +155,8 @@ export default function InventoryPage() {
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState("");
   const [items, setItems] = useState<InventoryItemRecord[]>([]);
+  const [transfers, setTransfers] = useState<TransferRecord[]>([]);
+  const [activeView, setActiveView] = useState<"items" | "transfers">("items");
 
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -153,6 +184,12 @@ export default function InventoryPage() {
   const [adjustCost, setAdjustCost] = useState("");
   const [adjustReason, setAdjustReason] = useState("");
   const [adjusting, setAdjusting] = useState(false);
+  const [scannerCode, setScannerCode] = useState("");
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferTargetBranchId, setTransferTargetBranchId] = useState("");
+  const [transferLines, setTransferLines] = useState<TransferLineDraft[]>([]);
+  const [transferNote, setTransferNote] = useState("");
+  const [transferSaving, setTransferSaving] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -184,10 +221,12 @@ export default function InventoryPage() {
     setLoading(true);
     setError("");
     try {
-      const list = await api<InventoryItemRecord[]>(
-        `/api/inventory?branch_id=${encodeURIComponent(branchId)}`,
-      );
+      const [list, transferList] = await Promise.all([
+        api<InventoryItemRecord[]>(`/api/inventory?branch_id=${encodeURIComponent(branchId)}`),
+        api<TransferRecord[]>(`/api/inventory/transfers?branch_id=${encodeURIComponent(branchId)}`),
+      ]);
       setItems(list);
+      setTransfers(transferList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "ໂຫຼດຂໍ້ມູນສາງວັດຖຸດິບບໍ່ສຳເລັດ");
     } finally {
@@ -214,6 +253,7 @@ export default function InventoryPage() {
     setEditingItem(item);
     setForm({
       sku: item.sku,
+      barcode: item.barcode ?? "",
       name_lo: item.name_lo,
       name_en: item.name_en ?? "",
       category: item.category,
@@ -269,6 +309,7 @@ export default function InventoryPage() {
           method: "PATCH",
           body: JSON.stringify({
             sku: form.sku.trim(),
+            barcode: form.barcode.trim() || null,
             name_lo: form.name_lo.trim(),
             name_en: form.name_en.trim() || null,
             category: form.category.trim() || "ທົ່ວໄປ",
@@ -286,6 +327,7 @@ export default function InventoryPage() {
           body: JSON.stringify({
             branch_id: selectedBranchId,
             sku: form.sku.trim(),
+            barcode: form.barcode.trim() || null,
             name_lo: form.name_lo.trim(),
             name_en: form.name_en.trim() || null,
             category: form.category.trim() || "ທົ່ວໄປ",
@@ -345,6 +387,116 @@ export default function InventoryPage() {
     }
   }
 
+  async function handleBarcodeLookup() {
+    const code = scannerCode.trim();
+    if (!selectedBranchId || !code) return;
+    setError("");
+    try {
+      const result = await api<{ id: string; sku: string; name_lo: string }>(
+        `/api/inventory/lookup?branch_id=${encodeURIComponent(selectedBranchId)}&code=${encodeURIComponent(code)}`,
+      );
+      const item = items.find((entry) => entry.id === result.id);
+      setScannerCode("");
+      if (!item) {
+        await loadInventory(selectedBranchId);
+        setSearch(result.sku);
+        setSuccess(`ພົບສິນຄ້າ ${result.name_lo} (${result.sku})`);
+        return;
+      }
+      setSuccess(`ສະແກນພົບ ${item.name_lo} (${item.sku})`);
+      await openAdjustModal(item, "stock_in");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ຄົ້ນຫາ Barcode ບໍ່ສຳເລັດ");
+    }
+  }
+
+  async function handleInventoryExport() {
+    if (!selectedBranchId) return;
+    setError("");
+    try {
+      await downloadFile(
+        `/api/inventory/export?branch_id=${encodeURIComponent(selectedBranchId)}`,
+        `inventory-${selectedBranchId}.csv`,
+      );
+      setSuccess("ສົ່ງອອກຂໍ້ມູນສາງເປັນ CSV ສຳເລັດແລ້ວ");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ສົ່ງອອກຂໍ້ມູນບໍ່ສຳເລັດ");
+    }
+  }
+
+  function openTransferModal() {
+    const otherBranch = branches.find((branch) => branch.id !== selectedBranchId);
+    setTransferTargetBranchId(otherBranch?.id ?? "");
+    setTransferLines(items.length > 0 ? [{ source_inventory_item_id: items[0].id, quantity: "1" }] : []);
+    setTransferNote("");
+    setModalError("");
+    setTransferModalOpen(true);
+  }
+
+  function addTransferLine() {
+    const usedIds = new Set(transferLines.map((line) => line.source_inventory_item_id));
+    const nextItem = items.find((item) => item.is_active && !usedIds.has(item.id));
+    if (!nextItem) {
+      setModalError("ບໍ່ມີລາຍການອື່ນໃຫ້ເພີ່ມ");
+      return;
+    }
+    setTransferLines((previous) => [
+      ...previous,
+      { source_inventory_item_id: nextItem.id, quantity: "1" },
+    ]);
+  }
+
+  async function handleCreateTransfer(event: React.FormEvent) {
+    event.preventDefault();
+    setModalError("");
+    if (!transferTargetBranchId || transferLines.length === 0) {
+      setModalError("ກະລຸນາເລືອກສາຂາປາຍທາງ ແລະ ລາຍການສິນຄ້າ");
+      return;
+    }
+    if (transferLines.some((line) => !Number.isFinite(Number(line.quantity)) || Number(line.quantity) <= 0)) {
+      setModalError("ກະລຸນາປ້ອນຈຳນວນໂອນທີ່ຫຼາຍກວ່າ 0");
+      return;
+    }
+    setTransferSaving(true);
+    try {
+      await api<TransferRecord>("/api/inventory/transfers", {
+        method: "POST",
+        body: JSON.stringify({
+          source_branch_id: selectedBranchId,
+          destination_branch_id: transferTargetBranchId,
+          note: transferNote.trim() || null,
+          items: transferLines.map((line) => ({
+            source_inventory_item_id: line.source_inventory_item_id,
+            quantity: line.quantity,
+          })),
+        }),
+      });
+      setTransferModalOpen(false);
+      setActiveView("transfers");
+      setSuccess("ສ້າງລາຍການໂອນສະຕັອກສຳເລັດແລ້ວ");
+      await loadInventory(selectedBranchId);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : "ສ້າງລາຍການໂອນບໍ່ສຳເລັດ");
+    } finally {
+      setTransferSaving(false);
+    }
+  }
+
+  async function transitionTransfer(transfer: TransferRecord, action: "dispatch" | "receive" | "cancel") {
+    setError("");
+    setSaving(true);
+    try {
+      await api<TransferRecord>(`/api/inventory/transfers/${transfer.id}/${action}`, { method: "POST" });
+      const actionLabel = action === "dispatch" ? "ສົ່ງອອກ" : action === "receive" ? "ຮັບເຂົ້າ" : "ຍົກເລີກ";
+      setSuccess(`ອັບເດດການໂອນສະຕັອກ (${actionLabel}) ສຳເລັດແລ້ວ`);
+      await loadInventory(selectedBranchId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ອັບເດດລາຍການໂອນບໍ່ສຳເລັດ");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const categories = Array.from(new Set(items.map((i) => i.category))).sort();
 
   const filteredItems = items.filter((item) => {
@@ -363,6 +515,8 @@ export default function InventoryPage() {
   const lowStockItems = items.filter((i) => i.is_active && i.is_low_stock);
   const outOfStockCount = items.filter((i) => i.is_active && i.is_out_of_stock).length;
   const totalStockValue = items.reduce((sum, i) => sum + (Number(i.stock_value) || 0), 0);
+  const transferStatusLabel = (state: TransferRecord["status"]) =>
+    state === "draft" ? "ຮ່າງ" : state === "in_transit" ? "ກຳລັງຂົນສົ່ງ" : state === "received" ? "ຮັບແລ້ວ" : "ຍົກເລີກ";
 
   return (
     <main className="users-page">
@@ -385,6 +539,17 @@ export default function InventoryPage() {
             ))}
           </select>
 
+          <button type="button" className="secondary-button" onClick={() => void handleInventoryExport()} disabled={!selectedBranchId}>
+            <Download size={16} /> ສົ່ງອອກ CSV
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={openTransferModal}
+            disabled={!selectedBranchId || branches.length < 2}
+          >
+            <ArrowLeftRight size={16} /> ໂອນສະຕັອກ
+          </button>
           <button
             type="button"
             className="primary-button"
@@ -424,47 +589,83 @@ export default function InventoryPage() {
 
       <section className="branch-toolbar">
         <div className="branch-stats-pills">
-          <span className="branch-pill">ທັງໝົດ: <strong>{items.length}</strong></span>
-          <span
-            className="branch-pill"
-            style={{
-              background: lowStockItems.length > 0 ? "#fef3c7" : "#f3f4f6",
-              color: lowStockItems.length > 0 ? "#b45309" : "#374151",
-              cursor: "pointer",
-            }}
-            onClick={() => setLowStockOnly((prev) => !prev)}
+          <button
+            type="button"
+            className={`user-check-pill ${activeView === "items" ? "checked" : ""}`}
+            onClick={() => setActiveView("items")}
           >
-            ໃກ້ໝົດ / ໝົດ: <strong>{lowStockItems.length}</strong> (ໝົດ {outOfStockCount})
-          </span>
-          <span className="branch-pill active">
-            ມູນຄ່າສາງລວມ: <strong>{formatLAK(totalStockValue)}</strong>
-          </span>
+            <Package size={15} /> ສາງ ({items.length})
+          </button>
+          <button
+            type="button"
+            className={`user-check-pill ${activeView === "transfers" ? "checked" : ""}`}
+            onClick={() => setActiveView("transfers")}
+          >
+            <ArrowLeftRight size={15} /> ໂອນສະຕັອກ ({transfers.length})
+          </button>
+          {activeView === "items" && (
+            <>
+              <span className="branch-pill">ທັງໝົດ: <strong>{items.length}</strong></span>
+              <span
+                className="branch-pill"
+                style={{
+                  background: lowStockItems.length > 0 ? "#fef3c7" : "#f3f4f6",
+                  color: lowStockItems.length > 0 ? "#b45309" : "#374151",
+                  cursor: "pointer",
+                }}
+                onClick={() => setLowStockOnly((prev) => !prev)}
+              >
+                ໃກ້ໝົດ / ໝົດ: <strong>{lowStockItems.length}</strong> (ໝົດ {outOfStockCount})
+              </span>
+              <span className="branch-pill active">
+                ມູນຄ່າສາງລວມ: <strong>{formatLAK(totalStockValue)}</strong>
+              </span>
+            </>
+          )}
         </div>
 
-        <div className="user-filters-group">
-          <select
-            className="user-role-filter"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-          >
-            <option value="all">ທຸກໝວດໝູ່ວັດຖຸດິບ</option>
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
+        {activeView === "items" && (
+          <div className="user-filters-group">
+            <select
+              className="user-role-filter"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+            >
+              <option value="all">ທຸກໝວດໝູ່ວັດຖຸດິບ</option>
+              {categories.map((cat) => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
 
-          <div className="branch-search-box">
-            <Search size={17} />
-            <input
-              type="text"
-              placeholder="ຄົ້ນຫາຊື່ວັດຖຸດິບ ຫຼື SKU..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div className="branch-search-box">
+              <Search size={17} />
+              <input
+                type="text"
+                placeholder="ຄົ້ນຫາຊື່ວັດຖຸດິບ ຫຼື SKU..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="branch-search-box">
+              <Search size={17} />
+              <input
+                type="text"
+                placeholder="ສະແກນ Barcode / ປ້ອນ SKU..."
+                value={scannerCode}
+                onChange={(event) => setScannerCode(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void handleBarcodeLookup();
+                  }
+                }}
+              />
+              <button type="button" className="secondary-button" onClick={() => void handleBarcodeLookup()}>
+                ຄົ້ນຫາ
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       {error && (
@@ -481,6 +682,41 @@ export default function InventoryPage() {
 
       {loading ? (
         <div className="pos-loading">ກຳລັງໂຫຼດຂໍ້ມູນສາງວັດຖຸດິບ...</div>
+      ) : activeView === "transfers" ? (
+        transfers.length === 0 ? (
+          <div className="report-card" style={{ alignItems: "center", padding: "3rem 1rem" }}>
+            <ArrowLeftRight size={40} color="#9ca3af" />
+            <p className="report-empty-text">ຍັງບໍ່ມີລາຍການໂອນສະຕັອກໃນສາຂານີ້</p>
+          </div>
+        ) : (
+          <div className="report-card" style={{ padding: 0, overflow: "hidden" }}>
+            <div className="report-table-wrap">
+              <table className="report-table">
+                <thead><tr><th>ຕົ້ນທາງ</th><th>ປາຍທາງ</th><th>ລາຍການ</th><th>ວັນທີ</th><th>ສະຖານະ</th><th>ຈັດການ</th></tr></thead>
+                <tbody>
+                  {transfers.map((transfer) => (
+                    <tr key={transfer.id}>
+                      <td>{branches.find((branch) => branch.id === transfer.source_branch_id)?.name ?? "-"}</td>
+                      <td>{branches.find((branch) => branch.id === transfer.destination_branch_id)?.name ?? "-"}</td>
+                      <td>{transfer.items.map((line) => `${line.sku} × ${formatNum(line.quantity)} ${line.unit}`).join(", ")}</td>
+                      <td>{formatDateTime(transfer.created_at)}</td>
+                      <td><span className={`branch-status-badge ${transfer.status === "received" ? "active" : transfer.status === "cancelled" ? "inactive" : ""}`}>{transferStatusLabel(transfer.status)}</span></td>
+                      <td>
+                        <div style={{ display: "flex", gap: "0.35rem" }}>
+                          {transfer.status === "draft" && <>
+                            <button type="button" className="primary-button" disabled={saving} onClick={() => void transitionTransfer(transfer, "dispatch")}>ສົ່ງອອກ</button>
+                            <button type="button" className="secondary-button" disabled={saving} onClick={() => void transitionTransfer(transfer, "cancel")}>ຍົກເລີກ</button>
+                          </>}
+                          {transfer.status === "in_transit" && <button type="button" className="primary-button" disabled={saving} onClick={() => void transitionTransfer(transfer, "receive")}>ຮັບເຂົ້າ</button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
       ) : filteredItems.length === 0 ? (
         <div className="report-card" style={{ alignItems: "center", padding: "3rem 1rem" }}>
           <Package size={40} color="#9ca3af" />
@@ -580,6 +816,88 @@ export default function InventoryPage() {
         </div>
       )}
 
+      {transferModalOpen && (
+        <div className="pos-modal-backdrop" role="dialog" aria-modal="true">
+          <div className="pos-modal-card user-modal-card">
+            <div className="pos-modal-header">
+              <div>
+                <h3>ໂອນສະຕັອກໄປສາຂາອື່ນ</h3>
+                <p>ສິນຄ້າຈະຖືກຫັກຈາກສາງຕົ້ນທາງເມື່ອກົດສົ່ງ ແລະ ເພີ່ມເມື່ອສາຂາປາຍທາງຢືນຢັນຮັບ</p>
+              </div>
+              <button type="button" className="icon-button" onClick={() => setTransferModalOpen(false)} aria-label="ປິດ">
+                <X size={18} />
+              </button>
+            </div>
+            {modalError && (
+              <div className="menu-alert error-alert" role="alert" style={{ marginTop: "0.75rem" }}>
+                <span><AlertCircle size={16} /> {modalError}</span>
+              </div>
+            )}
+            <form className="branch-form" onSubmit={handleCreateTransfer}>
+              <label className="branch-field">
+                <span>ສາຂາປາຍທາງ</span>
+                <select value={transferTargetBranchId} onChange={(event) => setTransferTargetBranchId(event.target.value)}>
+                  {branches.filter((branch) => branch.id !== selectedBranchId).map((branch) => (
+                    <option key={branch.id} value={branch.id}>{branch.name} ({branch.code})</option>
+                  ))}
+                </select>
+              </label>
+              <div style={{ marginTop: "0.75rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
+                  <strong>ລາຍການສິນຄ້າ</strong>
+                  <button type="button" className="secondary-button" onClick={addTransferLine}>
+                    <Plus size={14} /> ເພີ່ມລາຍການ
+                  </button>
+                </div>
+                {transferLines.map((line, index) => (
+                  <div className="po-line-row" key={`${index}-${line.source_inventory_item_id}`}>
+                    <select
+                      value={line.source_inventory_item_id}
+                      onChange={(event) => setTransferLines((previous) => previous.map((entry, row) =>
+                        row === index ? { ...entry, source_inventory_item_id: event.target.value } : entry
+                      ))}
+                    >
+                      {items.filter((item) => item.is_active).map((item) => (
+                        <option key={item.id} value={item.id}>[{item.sku}] {item.name_lo} (ເຫຼືອ {formatNum(item.current_stock)} {item.unit})</option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min="0.001"
+                      step="0.001"
+                      aria-label="ຈຳນວນໂອນ"
+                      value={line.quantity}
+                      onChange={(event) => setTransferLines((previous) => previous.map((entry, row) =>
+                        row === index ? { ...entry, quantity: event.target.value } : entry
+                      ))}
+                    />
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title="ລົບລາຍການ"
+                      disabled={transferLines.length <= 1}
+                      onClick={() => setTransferLines((previous) => previous.filter((_, row) => row !== index))}
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <label className="branch-field" style={{ marginTop: "0.75rem" }}>
+                <span>ໝາຍເຫດ (ຖ້າມີ)</span>
+                <input value={transferNote} onChange={(event) => setTransferNote(event.target.value)} maxLength={500} />
+              </label>
+              <div className="pos-modal-footer">
+                <button type="button" className="secondary-button" onClick={() => setTransferModalOpen(false)}>ປິດ</button>
+                <button type="submit" className="primary-button" disabled={transferSaving || !transferTargetBranchId || items.length === 0}>
+                  {transferSaving ? "ກຳລັງບັນທຶກ..." : "ສ້າງການໂອນ"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Create / Edit Inventory Item Modal */}
       {modalOpen && (
         <div className="pos-modal-backdrop" role="dialog" aria-modal="true">
@@ -615,6 +933,17 @@ export default function InventoryPage() {
                     placeholder="ING-001"
                     value={form.sku}
                     onChange={(e) => setForm({ ...form, sku: e.target.value })}
+                  />
+                </label>
+
+                <label className="branch-field">
+                  <span>Barcode / ລະຫັດສະແກນ</span>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    placeholder="ລະຫັດຈາກບາໂຄດ"
+                    value={form.barcode}
+                    onChange={(e) => setForm({ ...form, barcode: e.target.value })}
                   />
                 </label>
 

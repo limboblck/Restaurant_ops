@@ -153,6 +153,13 @@ type OrderPaymentOut = {
   reference_no: string | null;
   paid_at: string;
 };
+type OrderBillOut = {
+  id: string;
+  bill_number: string;
+  status: string;
+  subtotal: string;
+  total: string;
+};
 type ModalState =
   | { kind: "modifier"; item: MenuItem; lineKey: string | null }
   | { kind: "orders" }
@@ -805,6 +812,66 @@ export default function POSPage() {
     setModal({ kind: "pay", order: orderToPay });
   }
 
+  async function splitCurrentOrder() {
+    if (!currentOrder) return;
+    const activeLines = currentOrder.items.filter((line) => line.is_active);
+    if (activeLines.length < 2) {
+      setError("ຕ້ອງມີຢ່າງໜ້ອຍ 2 ລາຍການເພື່ອແບ່ງບິນ");
+      return;
+    }
+    const firstBill = activeLines
+      .filter((_, index) => index % 2 === 0)
+      .map((line) => ({ order_item_id: line.id, quantity: line.quantity }));
+    const secondBill = activeLines
+      .filter((_, index) => index % 2 === 1)
+      .map((line) => ({ order_item_id: line.id, quantity: line.quantity }));
+    if (!firstBill.length || !secondBill.length) return;
+
+    setSaving(true);
+    setError("");
+    try {
+      await api<{ order_id: string; bills: { id: string; bill_number: string; total: string }[] }>(
+        `/api/pos/orders/${currentOrder.id}/bills/split`,
+        {
+          method: "POST",
+          body: JSON.stringify({ bills: [firstBill, secondBill] }),
+        },
+      );
+      setNotice("ແບ່ງບິນສຳເລັດແລ້ວ");
+      await loadBranchData(branchId);
+    } catch (splitError) {
+      setError(messageOf(splitError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function mergeCurrentBills() {
+    if (!currentOrder) return;
+    setSaving(true);
+    setError("");
+    try {
+      const bills = await api<OrderBillOut[]>(`/api/pos/orders/${currentOrder.id}/bills`);
+      const openBills = bills.filter((bill) => bill.status === "open");
+      if (openBills.length < 2) {
+        setError("ຍັງບໍ່ມີຫຼາຍກວ່າ 1 ບິນທີ່ສາມາດລວມໄດ້");
+        return;
+      }
+      await api(`/api/pos/orders/${currentOrder.id}/bills/merge`, {
+        method: "POST",
+        body: JSON.stringify({
+          target_bill_id: openBills[0].id,
+          source_bill_ids: openBills.slice(1).map((bill) => bill.id),
+        }),
+      });
+      setNotice("ລວມບິນສຳເລັດແລ້ວ");
+    } catch (mergeError) {
+      setError(messageOf(mergeError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function submitPayment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (modal?.kind !== "pay") return;
@@ -820,20 +887,44 @@ export default function POSPage() {
     setSaving(true);
     setError("");
     try {
-      const payment = await api<OrderPaymentOut>(`/api/orders/${modal.order.id}/pay`, {
-        method: "POST",
-        body: JSON.stringify({
-          payment_method: paymentMethod,
-          amount_received:
-            paymentMethod === "CASH"
-              ? (Number(receivedCents) / 100).toFixed(2)
-              : String(modal.order.grand_total).replace(/,/g, ""),
-          reference_no:
-            paymentMethod === "CASH" ? null : paymentReference.trim() || null,
-          close_table_session:
-            modal.order.order_type === "dine_in" ? closeTableSession : false,
-        }),
-      });
+      let payment: OrderPaymentOut;
+      if (paymentMethod === "CASH") {
+        payment = await api<OrderPaymentOut>(`/api/orders/${modal.order.id}/pay`, {
+          method: "POST",
+          body: JSON.stringify({
+            payment_method: paymentMethod,
+            amount_received: (Number(receivedCents) / 100).toFixed(2),
+            reference_no: null,
+            close_table_session:
+              modal.order.order_type === "dine_in" ? closeTableSession : false,
+          }),
+        });
+      } else {
+        const intentKey = `pos-${modal.order.id}-${crypto.randomUUID()}`;
+        const intent = await api<{ id: string; status: string; payment_method: PaymentMethod }>(
+          `/api/pos/orders/${modal.order.id}/payment-intents`,
+          {
+            method: "POST",
+            headers: { "Idempotency-Key": intentKey },
+            body: JSON.stringify({
+              payment_method: paymentMethod,
+              amount_due: String(modal.order.grand_total).replace(/,/g, ""),
+              reference_no: paymentReference.trim() || null,
+            }),
+          },
+        );
+        payment = await api<OrderPaymentOut>(
+          `/api/pos/orders/${modal.order.id}/payment-intents/${intent.id}/confirm`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              reference_no: paymentReference.trim() || null,
+              close_table_session:
+                modal.order.order_type === "dine_in" ? closeTableSession : false,
+            }),
+          },
+        );
+      }
 
       const paidOrder = await api<Order>(`/api/orders/${modal.order.id}`);
       const attachedTable = tables.find(
@@ -1174,6 +1265,16 @@ export default function POSPage() {
             <button className="secondary-button" onClick={handleSave} disabled={!cart.length || saving || !orderCanBeEdited}>
               <Check size={16} /> ບັນທຶກ
             </button>
+            {currentOrder && (
+              <>
+                <button className="secondary-button" onClick={() => void splitCurrentOrder()} disabled={saving || currentOrder.status === "completed" || currentOrder.status === "cancelled"}>
+                  ແບ່ງບິນ
+                </button>
+                <button className="secondary-button" onClick={() => void mergeCurrentBills()} disabled={saving || currentOrder.status === "completed" || currentOrder.status === "cancelled"}>
+                  ລວມບິນ
+                </button>
+              </>
+            )}
             <button className="primary-button pos-send-button" onClick={handleSendToKitchen} disabled={!cart.length || saving || !orderCanBeEdited}>
               <Send size={17} /> {saving ? "ກຳລັງບັນທຶກ..." : "ສົ່ງເຂົ້າຄົວ"}
             </button>
