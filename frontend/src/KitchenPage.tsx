@@ -77,6 +77,7 @@ type Category = { id: string; name_lo: string; name_en: string };
 type MenuItem = { id: string; name_lo: string; name_en: string };
 type Staff = { id: string; full_name: string; email: string };
 type Routing = { categories: Category[]; menu_items: MenuItem[] };
+
 const STATUS_LABEL: Record<string, string> = {
   pending: "ລໍຖ້າ",
   acknowledged: "ຮັບອໍເດີ",
@@ -134,6 +135,7 @@ export default function KitchenPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [managementNotice, setManagementNotice] = useState("");
   const [success, setSuccess] = useState("");
   const [now, setNow] = useState(Date.now());
   const [ticketSnapshotAt, setTicketSnapshotAt] = useState(Date.now());
@@ -141,14 +143,14 @@ export default function KitchenPage() {
   const [stationLo, setStationLo] = useState("");
   const [stationEn, setStationEn] = useState("");
   const [editingStationId, setEditingStationId] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("");
-  const [selectedMenuItem, setSelectedMenuItem] = useState("");
-  const [selectedStaff, setSelectedStaff] = useState("");
+  const [selectedCategories, setSelectedCategories] = useState<Record<string, string>>({});
+  const [selectedMenuItems, setSelectedMenuItems] = useState<Record<string, string>>({});
+  const [selectedStaffMap, setSelectedStaffMap] = useState<Record<string, string>>({});
   const reconnectRef = useRef(1000);
-  const loadTicketsRef = useRef<() => Promise<void>>(async () => undefined);
+  const loadTicketsRef = useRef<(options?: { silent?: boolean }) => Promise<void>>(async () => undefined);
   const branch = context.branches.find((item) => item.id === branchId);
 
-  const loadTickets = useCallback(async () => {
+  const loadTickets = useCallback(async (options?: { silent?: boolean }) => {
     if (!branchId) {
       setTickets([]);
       return;
@@ -156,9 +158,18 @@ export default function KitchenPage() {
     const params = new URLSearchParams({ branch_id: branchId });
     if (stationFilter) params.set("station_id", stationFilter);
     if (statusFilter) params.set("status", statusFilter);
-    const result = await api<Ticket[]>(`/api/kitchen/tickets?${params.toString()}`);
-    setTickets(result);
-    setTicketSnapshotAt(Date.now());
+    try {
+      const result = await api<Ticket[]>(`/api/kitchen/tickets?${params.toString()}`);
+      setTickets(result);
+      setTicketSnapshotAt(Date.now());
+      if (!options?.silent) {
+        setError("");
+      }
+    } catch (loadError) {
+      if (!options?.silent) {
+        setError(messageOf(loadError));
+      }
+    }
   }, [branchId, stationFilter, statusFilter]);
 
   useEffect(() => {
@@ -167,31 +178,42 @@ export default function KitchenPage() {
 
   const loadManagementData = useCallback(async (id: string, stationList: Station[]) => {
     if (!context.can_manage || !id) return;
-    const [options, nextStaff] = await Promise.all([
-      api<Routing>(`/api/kitchen/branches/${encodeURIComponent(id)}/routing-options`),
-      api<Staff[]>(`/api/kitchen/branches/${encodeURIComponent(id)}/staff`),
-    ]);
-    setCategories(options.categories);
-    setMenuItems(options.menu_items);
-    setStaff(nextStaff);
-    const routingEntries = await Promise.all(
-      stationList.map(async (station) => [
-        station.id,
-        await api<Routing>(
-          `/api/kitchen/stations/${station.id}/routing?branch_id=${encodeURIComponent(id)}`,
+    setManagementNotice("");
+    try {
+      const [options, nextStaff] = await Promise.all([
+        api<Routing>(`/api/kitchen/branches/${encodeURIComponent(id)}/routing-options`),
+        api<Staff[]>(`/api/kitchen/branches/${encodeURIComponent(id)}/staff`),
+      ]);
+      setCategories(options.categories);
+      setMenuItems(options.menu_items);
+      setStaff(nextStaff);
+      const routingEntries = await Promise.all(
+        stationList.map(
+          async (station) =>
+            [
+              station.id,
+              await api<Routing>(
+                `/api/kitchen/stations/${station.id}/routing?branch_id=${encodeURIComponent(id)}`,
+              ),
+            ] as const,
         ),
-      ] as const),
-    );
-    const userEntries = await Promise.all(
-      stationList.map(async (station) => [
-        station.id,
-        await api<Staff[]>(
-          `/api/kitchen/stations/${station.id}/users?branch_id=${encodeURIComponent(id)}`,
+      );
+      const userEntries = await Promise.all(
+        stationList.map(
+          async (station) =>
+            [
+              station.id,
+              await api<Staff[]>(
+                `/api/kitchen/stations/${station.id}/users?branch_id=${encodeURIComponent(id)}`,
+              ),
+            ] as const,
         ),
-      ] as const),
-    );
-    setRouting(Object.fromEntries(routingEntries));
-    setStationUsers(Object.fromEntries(userEntries));
+      );
+      setRouting(Object.fromEntries(routingEntries));
+      setStationUsers(Object.fromEntries(userEntries));
+    } catch (mgmtError) {
+      setManagementNotice(`ໂຫຼດຂໍ້ມູນຕັ້ງຄ່າສະຖານີບໍ່ຄົບ: ${messageOf(mgmtError)}`);
+    }
   }, [context.can_manage]);
 
   const refreshBranch = useCallback(async (id: string) => {
@@ -199,11 +221,17 @@ export default function KitchenPage() {
     setLoading(true);
     setError("");
     try {
-      const nextStations = await api<Station[]>(`/api/kitchen/stations?branch_id=${encodeURIComponent(id)}&include_inactive=${context.can_manage}`);
+      const nextStations = await api<Station[]>(
+        `/api/kitchen/stations?branch_id=${encodeURIComponent(id)}&include_inactive=${context.can_manage}`,
+      );
       setStations(nextStations);
-      setStationFilter((current) => current && nextStations.some((station) => station.id === current) ? current : "");
+      setStationFilter((current) =>
+        current && nextStations.some((station) => station.id === current) ? current : "",
+      );
       await loadManagementData(id, nextStations);
       await loadTicketsRef.current();
+    } catch (branchError) {
+      setError(messageOf(branchError));
     } finally {
       setLoading(false);
     }
@@ -221,22 +249,27 @@ export default function KitchenPage() {
         if (selectedBranch) {
           setBranchId(selectedBranch.id);
           setDelayMinutes(String(selectedBranch.kitchen_delay_threshold_minutes));
+        } else {
+          setLoading(false);
         }
       } catch (loadError) {
-        if (active) setError(messageOf(loadError));
-      } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setError(messageOf(loadError));
+          setLoading(false);
+        }
       }
     }
     void initialize();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     if (!branchId) return;
     const currentBranch = context.branches.find((entry) => entry.id === branchId);
     if (currentBranch) setDelayMinutes(String(currentBranch.kitchen_delay_threshold_minutes));
-    void refreshBranch(branchId).catch((loadError) => setError(messageOf(loadError)));
+    void refreshBranch(branchId);
   }, [branchId, context.branches, refreshBranch]);
 
   useEffect(() => {
@@ -248,6 +281,7 @@ export default function KitchenPage() {
     let stableTimer: ReturnType<typeof setTimeout> | undefined;
     const token = localStorage.getItem("pos_token");
     const url = `${API_URL.replace(/^http/, "ws")}/api/kitchen/ws?branch_id=${encodeURIComponent(branchId)}${stationFilter ? `&station_id=${encodeURIComponent(stationFilter)}` : ""}`;
+
     function scheduleReconnect() {
       if (disposed || retryTimer !== undefined) return;
       const delay = nextReconnectDelay(reconnectRef.current);
@@ -257,6 +291,7 @@ export default function KitchenPage() {
         connect();
       }, delay);
     }
+
     function connect() {
       if (disposed || !token) return;
       try {
@@ -272,13 +307,13 @@ export default function KitchenPage() {
           stableTimer = setTimeout(() => {
             if (!disposed && socket === connection) reconnectRef.current = 1000;
           }, 10_000);
-          void loadTicketsRef.current().catch((loadError) => setError(messageOf(loadError)));
+          void loadTicketsRef.current({ silent: true });
         };
         connection.onmessage = (event) => {
           try {
             const payload = JSON.parse(event.data) as { type?: string };
             if (payload.type !== "connected") {
-              void loadTicketsRef.current().catch((loadError) => setError(messageOf(loadError)));
+              void loadTicketsRef.current({ silent: true });
             }
           } catch {
             setError("ໄດ້ຮັບຂໍ້ມູນຄົວທີ່ບໍ່ຖືກຕ້ອງ");
@@ -307,6 +342,7 @@ export default function KitchenPage() {
         scheduleReconnect();
       }
     }
+
     connect();
     return () => {
       disposed = true;
@@ -348,20 +384,22 @@ export default function KitchenPage() {
 
   async function setTicketStatus(ticket: Ticket, nextStatus: string, reason?: string) {
     await mutate(
-      () => api<Ticket>(`/api/kitchen/tickets/${ticket.id}/status`, {
-        method: "PUT",
-        body: JSON.stringify({ status: nextStatus, reason }),
-      }),
+      () =>
+        api<Ticket>(`/api/kitchen/tickets/${ticket.id}/status`, {
+          method: "PUT",
+          body: JSON.stringify({ status: nextStatus, reason }),
+        }),
       "ອັບເດດສະຖານະອໍເດີແລ້ວ",
     );
   }
 
   async function setItemStatus(ticket: Ticket, item: TicketItem, nextStatus: string, reason?: string) {
     await mutate(
-      () => api<Ticket>(`/api/kitchen/tickets/${ticket.id}/items/${item.id}/status`, {
-        method: "PUT",
-        body: JSON.stringify({ status: nextStatus, reason }),
-      }),
+      () =>
+        api<Ticket>(`/api/kitchen/tickets/${ticket.id}/items/${item.id}/status`, {
+          method: "PUT",
+          body: JSON.stringify({ status: nextStatus, reason }),
+        }),
       "ອັບເດດສະຖານະລາຍການແລ້ວ",
     );
   }
@@ -372,10 +410,13 @@ export default function KitchenPage() {
     const payload = { name_lo: stationLo, name_en: stationEn };
     await mutate(async () => {
       if (editingStationId) {
-        await api<Station>(`/api/kitchen/stations/${editingStationId}?branch_id=${encodeURIComponent(branchId)}`, {
-          method: "PATCH",
-          body: JSON.stringify(payload),
-        });
+        await api<Station>(
+          `/api/kitchen/stations/${editingStationId}?branch_id=${encodeURIComponent(branchId)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          },
+        );
       } else {
         await api<Station>("/api/kitchen/stations", {
           method: "POST",
@@ -391,10 +432,13 @@ export default function KitchenPage() {
 
   async function toggleStation(station: Station) {
     await mutate(async () => {
-      await api<Station>(`/api/kitchen/stations/${station.id}?branch_id=${encodeURIComponent(branchId)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ is_active: !station.is_active }),
-      });
+      await api<Station>(
+        `/api/kitchen/stations/${station.id}?branch_id=${encodeURIComponent(branchId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ is_active: !station.is_active }),
+        },
+      );
       await refreshBranch(branchId);
     }, station.is_active ? "ປິດໃຊ້ສະຖານີແລ້ວ" : "ເປີດໃຊ້ສະຖານີແລ້ວ");
   }
@@ -408,7 +452,7 @@ export default function KitchenPage() {
       });
       setContext((current) => ({
         ...current,
-        branches: current.branches.map((item) => item.id === updated.id ? updated : item),
+        branches: current.branches.map((item) => (item.id === updated.id ? updated : item)),
       }));
     }, "ບັນທຶກເວລາເຕືອນແລ້ວ");
   }
@@ -421,6 +465,11 @@ export default function KitchenPage() {
         `/api/kitchen/stations/${station.id}/${route}/${id}?branch_id=${encodeURIComponent(branchId)}`,
         { method: "PUT" },
       );
+      if (kind === "categories") {
+        setSelectedCategories((prev) => ({ ...prev, [station.id]: "" }));
+      } else {
+        setSelectedMenuItems((prev) => ({ ...prev, [station.id]: "" }));
+      }
       await refreshBranch(branchId);
     }, "ກຳນົດການສົ່ງເຂົ້າສະຖານີແລ້ວ");
   }
@@ -437,13 +486,14 @@ export default function KitchenPage() {
   }
 
   async function assignStaff(station: Station) {
-    if (!selectedStaff) return;
+    const userId = selectedStaffMap[station.id];
+    if (!userId) return;
     await mutate(async () => {
       await api<void>(
-        `/api/kitchen/stations/${station.id}/users/${selectedStaff}?branch_id=${encodeURIComponent(branchId)}`,
+        `/api/kitchen/stations/${station.id}/users/${userId}?branch_id=${encodeURIComponent(branchId)}`,
         { method: "PUT" },
       );
-      setSelectedStaff("");
+      setSelectedStaffMap((prev) => ({ ...prev, [station.id]: "" }));
       await refreshBranch(branchId);
     }, "ກຳນົດພະນັກງານແລ້ວ");
   }
@@ -469,56 +519,117 @@ export default function KitchenPage() {
         <div className="kitchen-connection">
           {connected ? <Wifi size={18} /> : <WifiOff size={18} />}
           <span>{connected ? "ເຊື່ອມຕໍ່ແລ້ວ" : "ກຳລັງເຊື່ອມຕໍ່..."}</span>
-          <button className="icon-button" aria-label="ອັບເດດ" onClick={() => void loadTickets()}><RefreshCw size={17} /></button>
+          <button
+            className="icon-button"
+            aria-label="ອັບເດດ"
+            onClick={() => void loadTickets()}
+          >
+            <RefreshCw size={17} />
+          </button>
         </div>
       </section>
 
-      {error && <div className="menu-alert error-alert"><AlertTriangle size={18} />{error}</div>}
-      {success && <div className="menu-alert success-alert"><Check size={18} />{success}<button onClick={() => setSuccess("")}><X size={16} /></button></div>}
+      {error && (
+        <div className="menu-alert error-alert">
+          <AlertTriangle size={18} />
+          {error}
+        </div>
+      )}
+      {managementNotice && (
+        <div className="menu-alert error-alert">
+          <AlertTriangle size={18} />
+          {managementNotice}
+        </div>
+      )}
+      {success && (
+        <div className="menu-alert success-alert">
+          <Check size={18} />
+          {success}
+          <button onClick={() => setSuccess("")}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
 
       <section className="kitchen-toolbar">
         <label className="form-field">
           <span>ສາຂາ</span>
           <select value={branchId} onChange={(event) => setBranchId(event.target.value)}>
-            {context.branches.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {context.branches.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
           </select>
         </label>
         <label className="form-field">
           <span>ສະຖານີ</span>
           <select value={stationFilter} onChange={(event) => setStationFilter(event.target.value)}>
             <option value="">ທຸກສະຖານີ</option>
-            {stations.filter((station) => station.is_active).map((station) => (
-              <option key={station.id} value={station.id}>{station.name_lo} · {station.name_en}</option>
-            ))}
+            {stations
+              .filter((station) => station.is_active)
+              .map((station) => (
+                <option key={station.id} value={station.id}>
+                  {station.name_lo} · {station.name_en}
+                </option>
+              ))}
           </select>
         </label>
         <label className="form-field">
           <span>ສະຖານະ</span>
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
             <option value="">ທັງໝົດທີ່ຍັງດຳເນີນ</option>
-            {Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {Object.entries(STATUS_LABEL).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </select>
         </label>
-        <div className="kitchen-queue-count"><strong>{visibleTickets.length}</strong><span>ບັດຄົວ</span></div>
+        <div className="kitchen-queue-count">
+          <strong>{visibleTickets.length}</strong>
+          <span>ບັດຄົວ</span>
+        </div>
       </section>
 
       {loading ? (
-        <div className="kitchen-empty"><LoaderCircle className="spin" size={30} /><span>ກຳລັງໂຫຼດລາຍການຄົວ...</span></div>
+        <div className="kitchen-empty">
+          <LoaderCircle className="spin" size={30} />
+          <span>ກຳລັງໂຫຼດລາຍການຄົວ...</span>
+        </div>
       ) : visibleTickets.length === 0 ? (
-        <div className="kitchen-empty"><ChefHat size={34} /><strong>ບໍ່ມີອໍເດີຄ້າງ</strong><span>ອໍເດີໃໝ່ຈະປາກົດຢູ່ນີ້ທັນທີເມື່ອ POS ສົ່ງເຂົ້າຄົວ</span></div>
+        <div className="kitchen-empty">
+          <ChefHat size={34} />
+          <strong>ບໍ່ມີອໍເດີຄ້າງ</strong>
+          <span>ອໍເດີໃໝ່ຈະປາກົດຢູ່ນີ້ທັນທີເມື່ອ POS ສົ່ງເຂົ້າຄົວ</span>
+        </div>
       ) : (
         <section className="kitchen-ticket-grid">
           {visibleTickets.map((ticket) => {
-            const elapsed = ticket.elapsed_seconds + Math.max(0, Math.floor((now - ticketSnapshotAt) / 1000));
-            const delayed = Boolean(branch && elapsed >= branch.kitchen_delay_threshold_minutes * 60);
+            const elapsed =
+              ticket.elapsed_seconds + Math.max(0, Math.floor((now - ticketSnapshotAt) / 1000));
+            const delayed = Boolean(
+              branch && elapsed >= branch.kitchen_delay_threshold_minutes * 60,
+            );
             const nextStatus = nextKitchenStatus(ticket.status);
             return (
-              <article className={`kitchen-ticket status-${ticket.status}${delayed ? " delayed" : ""}`} key={ticket.id}>
+              <article
+                className={`kitchen-ticket status-${ticket.status}${delayed ? " delayed" : ""}`}
+                key={ticket.id}
+              >
                 <header className="kitchen-ticket-header">
                   <div>
-                    <span className="kitchen-order-type">{ticket.order_type === "dine_in" ? "ກິນຢູ່ຮ້ານ" : ticket.order_type === "takeaway" ? "ກັບບ້ານ" : "ຈັດສົ່ງ"}</span>
+                    <span className="kitchen-order-type">
+                      {ticket.order_type === "dine_in"
+                        ? "ກິນຢູ່ຮ້ານ"
+                        : ticket.order_type === "takeaway"
+                          ? "ກັບບ້ານ"
+                          : "ຈັດສົ່ງ"}
+                    </span>
                     <h3>{ticket.order_number}</h3>
-                    {ticket.table_number && <span className="kitchen-table">ໂຕະ {ticket.table_number}</span>}
+                    {ticket.table_number && (
+                      <span className="kitchen-table">ໂຕະ {ticket.table_number}</span>
+                    )}
                   </div>
                   <div className={`kitchen-wait${delayed ? " overdue" : ""}`}>
                     {delayed ? <AlertTriangle size={17} /> : <Clock3 size={17} />}
@@ -531,48 +642,84 @@ export default function KitchenPage() {
                 </div>
                 <div className="kitchen-ticket-items">
                   {ticket.items.map((item) => {
-                    const itemNext = item.action === "add" ? nextKitchenStatus(item.status) : undefined;
+                    const itemNext =
+                      item.action === "add" ? nextKitchenStatus(item.status) : undefined;
                     return (
-                      <div className={`kitchen-ticket-item${item.action === "void" ? " voided" : ""}`} key={item.id}>
+                      <div
+                        className={`kitchen-ticket-item${item.action === "void" ? " voided" : ""}`}
+                        key={item.id}
+                      >
                         <div className="kitchen-item-main">
                           <span className="kitchen-item-quantity">{item.quantity}×</span>
                           <div>
                             <strong>{item.name_lo_snapshot}</strong>
                             <small>{item.name_en_snapshot}</small>
-                            {item.action === "void" && <em>ຍົກເລີກ: {item.action_reason || "ລາຍການຖືກປ່ຽນ"}</em>}
+                            {item.action === "void" && (
+                              <em>ຍົກເລີກ: {item.action_reason || "ລາຍການຖືກປ່ຽນ"}</em>
+                            )}
                             {item.modifiers.map((modifier, index) => (
-                              <small className="kitchen-modifier" key={`${modifier.name_en_snapshot}-${index}`}>+ {modifier.name_lo_snapshot}{modifier.quantity > 1 ? ` ×${modifier.quantity}` : ""}</small>
+                              <small
+                                className="kitchen-modifier"
+                                key={`${modifier.name_en_snapshot}-${index}`}
+                              >
+                                + {modifier.name_lo_snapshot}
+                                {modifier.quantity > 1 ? ` ×${modifier.quantity}` : ""}
+                              </small>
                             ))}
-                            {item.notes && <p className="kitchen-instructions">“{item.notes}”</p>}
+                            {item.notes && (
+                              <p className="kitchen-instructions">“{item.notes}”</p>
+                            )}
                           </div>
                         </div>
                         <div className="kitchen-item-actions">
-                          <span className={`kitchen-status-pill status-${item.status}`}>{STATUS_LABEL[item.status]}</span>
+                          <span className={`kitchen-status-pill status-${item.status}`}>
+                            {STATUS_LABEL[item.status]}
+                          </span>
                           {itemNext && (
-                            <button className="kitchen-action-button small" disabled={saving} onClick={() => void setItemStatus(ticket, item, itemNext)}>
+                            <button
+                              className="kitchen-action-button small"
+                              disabled={saving}
+                              onClick={() => void setItemStatus(ticket, item, itemNext)}
+                            >
                               {STATUS_ACTION[itemNext]}
                             </button>
                           )}
-                          {item.action === "add" && !["served", "cancelled"].includes(item.status) && (
-                            <button
-                              className="kitchen-cancel-item"
-                              disabled={saving}
-                              onClick={() => {
-                                const reason = window.prompt("ເຫດຜົນການຍົກເລີກລາຍການ");
-                                if (reason?.trim()) void setItemStatus(ticket, item, "cancelled", reason.trim());
-                              }}
-                            >ຍົກເລີກ</button>
-                          )}
+                          {item.action === "add" &&
+                            !["served", "cancelled"].includes(item.status) && (
+                              <button
+                                className="kitchen-cancel-item"
+                                disabled={saving}
+                                onClick={() => {
+                                  const reason = window.prompt("ເຫດຜົນການຍົກເລີກລາຍການ");
+                                  if (reason?.trim()) {
+                                    void setItemStatus(ticket, item, "cancelled", reason.trim());
+                                  }
+                                }}
+                              >
+                                ຍົກເລີກ
+                              </button>
+                            )}
                         </div>
                       </div>
                     );
                   })}
                 </div>
                 <footer className="kitchen-ticket-footer">
-                  <small>{ticket.branch_name} · ສົ່ງເມື່ອ {new Intl.DateTimeFormat("lo-LA", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Vientiane" }).format(new Date(ticket.submitted_at))}</small>
+                  <small>
+                    {ticket.branch_name} · ສົ່ງເມື່ອ{" "}
+                    {new Intl.DateTimeFormat("lo-LA", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      timeZone: "Asia/Vientiane",
+                    }).format(new Date(ticket.submitted_at))}
+                  </small>
                   <div>
                     {nextStatus && ticketCanAdvance(ticket, nextStatus) && (
-                      <button className="kitchen-action-button" disabled={saving} onClick={() => void setTicketStatus(ticket, nextStatus)}>
+                      <button
+                        className="kitchen-action-button"
+                        disabled={saving}
+                        onClick={() => void setTicketStatus(ticket, nextStatus)}
+                      >
                         {STATUS_ACTION[nextStatus]}
                       </button>
                     )}
@@ -582,9 +729,13 @@ export default function KitchenPage() {
                         disabled={saving}
                         onClick={() => {
                           const reason = window.prompt("ເຫດຜົນການຍົກເລີກບັດຄົວ");
-                          if (reason?.trim()) void setTicketStatus(ticket, "cancelled", reason.trim());
+                          if (reason?.trim()) {
+                            void setTicketStatus(ticket, "cancelled", reason.trim());
+                          }
                         }}
-                      >ຍົກເລີກ</button>
+                      >
+                        ຍົກເລີກ
+                      </button>
                     )}
                   </div>
                 </footer>
@@ -596,70 +747,225 @@ export default function KitchenPage() {
 
       {context.can_manage && branch && (
         <details className="kitchen-settings">
-          <summary><Settings2 size={18} /> ຈັດການສະຖານີຄົວ ແລະການແຈ້ງເຕືອນ</summary>
+          <summary>
+            <Settings2 size={18} /> ຈັດການສະຖານີຄົວ ແລະການແຈ້ງເຕືອນ
+          </summary>
           <form className="kitchen-delay-form" onSubmit={(event) => void updateBranchDelay(event)}>
-            <label className="form-field"><span>ເຕືອນອໍເດີລ່າຊ້າ (ນາທີ)</span><input type="number" min="1" max="240" value={delayMinutes} onChange={(event) => setDelayMinutes(event.target.value)} required /></label>
-            <button className="secondary-button" disabled={saving}>ບັນທຶກເວລາ</button>
+            <label className="form-field">
+              <span>ເຕືອນອໍເດີລ່າຊ້າ (ນາທີ)</span>
+              <input
+                type="number"
+                min="1"
+                max="240"
+                value={delayMinutes}
+                onChange={(event) => setDelayMinutes(event.target.value)}
+                required
+              />
+            </label>
+            <button className="secondary-button" disabled={saving}>
+              ບັນທຶກເວລາ
+            </button>
           </form>
           <form className="kitchen-station-form" onSubmit={(event) => void submitStation(event)}>
-            <label className="form-field"><span>ຊື່ສະຖານີ ພາສາລາວ</span><input value={stationLo} onChange={(event) => setStationLo(event.target.value)} required /></label>
-            <label className="form-field"><span>Station name (English)</span><input value={stationEn} onChange={(event) => setStationEn(event.target.value)} required /></label>
-            <button className="primary-button" disabled={saving}><Plus size={17} />{editingStationId ? "ບັນທຶກການແກ້ໄຂ" : "ເພີ່ມສະຖານີ"}</button>
-            {editingStationId && <button type="button" className="secondary-button" onClick={() => { setEditingStationId(""); setStationLo(""); setStationEn(""); }}>ຍົກເລີກ</button>}
+            <label className="form-field">
+              <span>ຊື່ສະຖານີ ພາສາລາວ</span>
+              <input
+                value={stationLo}
+                onChange={(event) => setStationLo(event.target.value)}
+                required
+              />
+            </label>
+            <label className="form-field">
+              <span>Station name (English)</span>
+              <input
+                value={stationEn}
+                onChange={(event) => setStationEn(event.target.value)}
+                required
+              />
+            </label>
+            <button className="primary-button" disabled={saving}>
+              <Plus size={17} />
+              {editingStationId ? "ບັນທຶກການແກ້ໄຂ" : "ເພີ່ມສະຖານີ"}
+            </button>
+            {editingStationId && (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setEditingStationId("");
+                  setStationLo("");
+                  setStationEn("");
+                }}
+              >
+                ຍົກເລີກ
+              </button>
+            )}
           </form>
           <div className="kitchen-station-list">
             {stations.map((station) => {
               const stationRouting = routing[station.id] || { categories: [], menu_items: [] };
               const assignedUsers = stationUsers[station.id] || [];
+              const selectedCategory = selectedCategories[station.id] || "";
+              const selectedMenuItem = selectedMenuItems[station.id] || "";
+              const selectedStaff = selectedStaffMap[station.id] || "";
               return (
                 <article className="kitchen-station-manage-card" key={station.id}>
                   <header>
-                    <div><strong>{station.name_lo}</strong><small>{station.name_en} · {station.is_active ? "ໃຊ້ງານ" : "ປິດໃຊ້"}</small></div>
-                    <button className="icon-button" aria-label="ແກ້ໄຂ" onClick={() => { setEditingStationId(station.id); setStationLo(station.name_lo); setStationEn(station.name_en); }}><Pencil size={16} /></button>
-                    <button className="icon-button" aria-label="ເປີດ/ປິດ" onClick={() => void toggleStation(station)}><X size={16} /></button>
+                    <div>
+                      <strong>{station.name_lo}</strong>
+                      <small>
+                        {station.name_en} · {station.is_active ? "ໃຊ້ງານ" : "ປິດໃຊ້"}
+                      </small>
+                    </div>
+                    <button
+                      className="icon-button"
+                      aria-label="ແກ້ໄຂ"
+                      onClick={() => {
+                        setEditingStationId(station.id);
+                        setStationLo(station.name_lo);
+                        setStationEn(station.name_en);
+                      }}
+                    >
+                      <Pencil size={16} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      aria-label="ເປີດ/ປິດ"
+                      onClick={() => void toggleStation(station)}
+                    >
+                      <X size={16} />
+                    </button>
                   </header>
                   <div className="kitchen-routing-controls">
                     <div>
-                      <label className="form-field"><span>ສົ່ງໝວດເມນູເຂົ້າສະຖານີ</span>
-                        <select value={selectedCategory} onChange={(event) => setSelectedCategory(event.target.value)}>
+                      <label className="form-field">
+                        <span>ສົ່ງໝວດເມນູເຂົ້າສະຖານີ</span>
+                        <select
+                          value={selectedCategory}
+                          onChange={(event) =>
+                            setSelectedCategories((prev) => ({
+                              ...prev,
+                              [station.id]: event.target.value,
+                            }))
+                          }
+                        >
                           <option value="">ເລືອກໝວດເມນູ</option>
-                          {categories.map((category) => <option key={category.id} value={category.id}>{category.name_lo} · {category.name_en}</option>)}
+                          {categories.map((category) => (
+                            <option key={category.id} value={category.id}>
+                              {category.name_lo} · {category.name_en}
+                            </option>
+                          ))}
                         </select>
                       </label>
-                      <button className="secondary-button" disabled={!selectedCategory || saving} onClick={() => void assignRouting(station, "categories", selectedCategory)}><Link2 size={15} />ກຳນົດ</button>
+                      <button
+                        className="secondary-button"
+                        disabled={!selectedCategory || saving}
+                        onClick={() => void assignRouting(station, "categories", selectedCategory)}
+                      >
+                        <Link2 size={15} />
+                        ກຳນົດ
+                      </button>
                     </div>
                     <div>
-                      <label className="form-field"><span>ສົ່ງເມນູລາຍການເຂົ້າສະຖານີ</span>
-                        <select value={selectedMenuItem} onChange={(event) => setSelectedMenuItem(event.target.value)}>
+                      <label className="form-field">
+                        <span>ສົ່ງເມນູລາຍການເຂົ້າສະຖານີ</span>
+                        <select
+                          value={selectedMenuItem}
+                          onChange={(event) =>
+                            setSelectedMenuItems((prev) => ({
+                              ...prev,
+                              [station.id]: event.target.value,
+                            }))
+                          }
+                        >
                           <option value="">ເລືອກລາຍການ</option>
-                          {menuItems.map((item) => <option key={item.id} value={item.id}>{item.name_lo} · {item.name_en}</option>)}
+                          {menuItems.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name_lo} · {item.name_en}
+                            </option>
+                          ))}
                         </select>
                       </label>
-                      <button className="secondary-button" disabled={!selectedMenuItem || saving} onClick={() => void assignRouting(station, "menu-items", selectedMenuItem)}><Link2 size={15} />ກຳນົດ</button>
+                      <button
+                        className="secondary-button"
+                        disabled={!selectedMenuItem || saving}
+                        onClick={() => void assignRouting(station, "menu-items", selectedMenuItem)}
+                      >
+                        <Link2 size={15} />
+                        ກຳນົດ
+                      </button>
                     </div>
                   </div>
                   <div className="kitchen-routing-list">
                     {stationRouting.categories.map((category) => (
-                      <span key={category.id}>{category.name_lo} <button aria-label="ລຶບໝວດ" onClick={() => void removeRouting(station, "categories", category.id)}><Trash2 size={13} /></button></span>
+                      <span key={category.id}>
+                        {category.name_lo}{" "}
+                        <button
+                          aria-label="ລຶບໝວດ"
+                          onClick={() => void removeRouting(station, "categories", category.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </span>
                     ))}
                     {stationRouting.menu_items.map((item) => (
-                      <span key={item.id}>{item.name_lo} <button aria-label="ລຶບເມນູ" onClick={() => void removeRouting(station, "menu-items", item.id)}><Trash2 size={13} /></button></span>
+                      <span key={item.id}>
+                        {item.name_lo}{" "}
+                        <button
+                          aria-label="ລຶບເມນູ"
+                          onClick={() => void removeRouting(station, "menu-items", item.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </span>
                     ))}
-                    {stationRouting.categories.length + stationRouting.menu_items.length === 0 && <small>ລາຍການທີ່ບໍ່ກຳນົດໄວ້ຈະສົ່ງເຂົ້າຄິວ “ບໍ່ໄດ້ກຳນົດສະຖານີ”</small>}
+                    {stationRouting.categories.length + stationRouting.menu_items.length === 0 && (
+                      <small>ລາຍການທີ່ບໍ່ກຳນົດໄວ້ຈະສົ່ງເຂົ້າຄິວ “ບໍ່ໄດ້ກຳນົດສະຖານີ”</small>
+                    )}
                   </div>
                   <div className="kitchen-user-controls">
-                    <label className="form-field"><span>ມອບສິດສະຖານີໃຫ້</span>
-                      <select value={selectedStaff} onChange={(event) => setSelectedStaff(event.target.value)}>
+                    <label className="form-field">
+                      <span>ມອບສິດສະຖານີໃຫ້</span>
+                      <select
+                        value={selectedStaff}
+                        onChange={(event) =>
+                          setSelectedStaffMap((prev) => ({
+                            ...prev,
+                            [station.id]: event.target.value,
+                          }))
+                        }
+                      >
                         <option value="">ເລືອກພະນັກງານ</option>
-                        {staff.filter((user) => !assignedUsers.some((assigned) => assigned.id === user.id)).map((user) => (
-                          <option key={user.id} value={user.id}>{user.full_name}</option>
-                        ))}
+                        {staff
+                          .filter((user) => !assignedUsers.some((assigned) => assigned.id === user.id))
+                          .map((user) => (
+                            <option key={user.id} value={user.id}>
+                              {user.full_name}
+                            </option>
+                          ))}
                       </select>
                     </label>
-                    <button className="secondary-button" disabled={!selectedStaff || saving} onClick={() => void assignStaff(station)}><Plus size={15} />ເພີ່ມ</button>
+                    <button
+                      className="secondary-button"
+                      disabled={!selectedStaff || saving}
+                      onClick={() => void assignStaff(station)}
+                    >
+                      <Plus size={15} />
+                      ເພີ່ມ
+                    </button>
                   </div>
                   <div className="kitchen-routing-list">
-                    {assignedUsers.map((user) => <span key={user.id}>{user.full_name}<button aria-label="ຖອນສິດ" onClick={() => void removeStaff(station, user)}><X size={13} /></button></span>)}
+                    {assignedUsers.map((user) => (
+                      <span key={user.id}>
+                        {user.full_name}
+                        <button
+                          aria-label="ຖອນສິດ"
+                          onClick={() => void removeStaff(station, user)}
+                        >
+                          <X size={13} />
+                        </button>
+                      </span>
+                    ))}
                     {assignedUsers.length === 0 && <small>ພະນັກງານຍັງບໍ່ໄດ້ຮັບມອບສິດ</small>}
                   </div>
                 </article>

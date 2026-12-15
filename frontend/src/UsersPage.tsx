@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import UserKitchenStationsSection from "./UserKitchenStationsSection";
+import RolesModal from "./RolesModal";
 import {
   AlertCircle,
   Building2,
@@ -16,6 +18,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+
 import { api } from "./api";
 
 type RoleItem = {
@@ -131,27 +134,48 @@ export default function UsersPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [rolesError, setRolesError] = useState("");
   const [modalError, setModalError] = useState("");
   const [success, setSuccess] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [rolesModalOpen, setRolesModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserRecord | null>(null);
   const [form, setForm] = useState<UserFormState>(EMPTY_FORM);
 
-  const storedUser = JSON.parse(localStorage.getItem("pos_user") || "{}");
+  const storedUser = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("pos_user") || "{}") as {
+        id?: string;
+        restaurant_id?: string;
+      };
+    } catch {
+      return {};
+    }
+  })();
 
   async function loadAll() {
     setLoading(true);
     setError("");
+    setRolesError("");
     try {
-      const [userList, roleList, branchList] = await Promise.all([
+      const [userList, roleResult, branchList] = await Promise.all([
         api<UserRecord[]>("/api/users"),
-        api<RoleItem[]>("/api/roles").catch(() => []),
+        api<RoleItem[]>("/api/roles")
+          .then((data) => ({ data, err: "" }))
+          .catch((e) => ({
+            data: [] as RoleItem[],
+            err:
+              e instanceof Error && e.message
+                ? `ບໍ່ສາມາດໂຫຼດລາຍການ Role ໄດ້ (${e.message})`
+                : "ບໍ່ສາມາດໂຫຼດລາຍການ Role ໄດ້ (ອາດບໍ່ມີສິດ roles.manage)",
+          })),
         api<BranchItem[]>("/api/branches").catch(() => []),
       ]);
       setUsers(userList);
-      setRoles(roleList);
+      setRoles(roleResult.data);
+      setRolesError(roleResult.err);
       setBranches(branchList);
     } catch (err) {
       setError(formatErrorMessage(err));
@@ -274,6 +298,11 @@ export default function UsersPage() {
   }
 
   async function toggleUserActive(user: UserRecord) {
+    if (storedUser.id && user.id === storedUser.id && user.is_active) {
+      setError("ບໍ່ສາມາດປິດການໃຊ້ງານບັນຊີຂອງຕົນເອງທີ່ກຳລັງໃຊ້ງານຢູ່ໄດ້");
+      return;
+    }
+
     setError("");
     setSuccess("");
     try {
@@ -292,8 +321,26 @@ export default function UsersPage() {
     }
   }
 
-  const roleMap = new Map(roles.map((r) => [r.id, r]));
+  const effectiveRoles: RoleItem[] = (() => {
+    if (roles.length > 0) return roles;
+    const map = new Map<string, RoleItem>();
+    for (const u of users) {
+      for (const r of u.roles ?? []) {
+        map.set(r.id, r);
+      }
+      for (const ur of u.user_roles ?? []) {
+        if (ur.role) map.set(ur.role_id, ur.role);
+      }
+    }
+    return Array.from(map.values());
+  })();
+
+  const roleMap = new Map(effectiveRoles.map((r) => [r.id, r]));
   const branchMap = new Map(branches.map((b) => [b.id, b]));
+
+  const visibleRoles = effectiveRoles.filter(
+    (r) => !/\s+[0-9a-f]{4,8}$/i.test(r.name.trim()) || form.role_ids.includes(r.id),
+  );
 
   const filteredUsers = users.filter((u) => {
     const userRoleIds = extractRoleIds(u);
@@ -318,9 +365,19 @@ export default function UsersPage() {
           <h2>ຈັດການພະນັກງານ ({users.length} ຄົນ)</h2>
         </div>
 
-        <button type="button" className="primary-button" onClick={openCreateModal}>
-          <Plus size={18} /> ເພີ່ມພະນັກງານໃໝ່
-        </button>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => setRolesModalOpen(true)}
+          >
+            <Shield size={17} /> ຈັດການ Roles & ສິດ
+          </button>
+
+          <button type="button" className="primary-button" onClick={openCreateModal}>
+            <Plus size={18} /> ເພີ່ມພະນັກງານໃໝ່
+          </button>
+        </div>
       </div>
 
       <section className="branch-toolbar">
@@ -337,7 +394,7 @@ export default function UsersPage() {
             onChange={(e) => setRoleFilter(e.target.value)}
           >
             <option value="all">ທຸກຕຳແໜ່ງ / ສິດ (All Roles)</option>
-            {roles.map((r) => (
+            {visibleRoles.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
               </option>
@@ -359,6 +416,12 @@ export default function UsersPage() {
       {error && (
         <div className="menu-alert error-alert" role="alert">
           <span><AlertCircle size={16} /> {error}</span>
+        </div>
+      )}
+
+      {rolesError && (
+        <div className="menu-alert error-alert" role="status">
+          <span><AlertCircle size={16} /> {rolesError}</span>
         </div>
       )}
 
@@ -396,6 +459,8 @@ export default function UsersPage() {
                 user.user_branches?.find((ub) => ub.branch_id === id)?.branch?.name ||
                 "Branch",
             );
+
+            const isSelf = Boolean(storedUser.id && user.id === storedUser.id);
 
             return (
               <article
@@ -465,6 +530,8 @@ export default function UsersPage() {
                   <button
                     type="button"
                     className={`secondary-button ${user.is_active ? "danger-outline" : ""}`}
+                    disabled={isSelf && user.is_active}
+                    title={isSelf && user.is_active ? "ບໍ່ສາມາດປິດບັນຊີຕົນເອງໄດ້" : undefined}
                     onClick={() => toggleUserActive(user)}
                   >
                     <Power size={15} /> {user.is_active ? "ປິດໃຊ້ງານ" : "ເປີດໃຊ້ງານ"}
@@ -634,10 +701,12 @@ export default function UsersPage() {
                 <div className="branch-field full">
                   <span>ກຳນົດສິດການໃຊ້ງານ (Roles) *</span>
                   <div className="user-checkbox-grid">
-                    {roles.length === 0 ? (
-                      <span className="report-empty-text">ບໍ່ພົບຂໍ້ມູນສິດ (Roles)</span>
+                    {visibleRoles.length === 0 ? (
+                      <span className="report-empty-text">
+                        {rolesError || "ບໍ່ພົບຂໍ້ມູນສິດ (Roles) ໃນລະບົບ"}
+                      </span>
                     ) : (
-                      roles.map((role) => {
+                      visibleRoles.map((role) => {
                         const checked = form.role_ids.includes(role.id);
                         return (
                           <label
@@ -702,10 +771,23 @@ export default function UsersPage() {
                   {saving ? "ກຳລັງບັນທຶກ..." : "ບັນທຶກຂໍ້ມູນພະນັກງານ"}
                 </button>
               </div>
+
+              {editingUser && (
+                <UserKitchenStationsSection
+                  userId={editingUser.id}
+                  branchIds={form.branch_ids}
+                />
+              )}
             </form>
           </div>
         </div>
       )}
+
+      <RolesModal
+        open={rolesModalOpen}
+        onClose={() => setRolesModalOpen(false)}
+        onRolesUpdated={loadAll}
+      />
     </main>
   );
 }

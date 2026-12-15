@@ -1746,18 +1746,18 @@ def pay_order(
     order.is_held = False
     order.updated_by = current_user.id
 
-    if order.status != OrderStatus.COMPLETED.value:
-        previous_status = order.status
+    if order.status == OrderStatus.SERVED.value:
         order.status = OrderStatus.COMPLETED.value
         db.add(
             OrderStatusHistory(
                 order_id=order.id,
-                from_status=previous_status,
+                from_status=OrderStatus.SERVED.value,
                 to_status=OrderStatus.COMPLETED.value,
-                reason="Order paid at POS",
+                reason="Order paid and served at POS",
                 changed_by=current_user.id,
             )
         )
+        deduct_completed_order_stock(db, order, current_user)
 
     deduct_completed_order_stock(db, order, current_user)
 

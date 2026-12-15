@@ -273,6 +273,7 @@ export default function POSPage() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
   const [amountReceived, setAmountReceived] = useState("");
   const [paymentReference, setPaymentReference] = useState("");
+  const [fundsVerified, setFundsVerified] = useState(false);
   const [closeTableSession, setCloseTableSession] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -808,6 +809,7 @@ export default function POSPage() {
     setPaymentMethod("CASH");
     setAmountReceived(String(orderToPay.grand_total).replace(/,/g, ""));
     setPaymentReference("");
+    setFundsVerified(false);
     setCloseTableSession(orderToPay.order_type === "dine_in");
     setModal({ kind: "pay", order: orderToPay });
   }
@@ -879,6 +881,10 @@ export default function POSPage() {
     const receivedCents =
       paymentMethod === "CASH" ? parseCents(amountReceived) : dueCents;
 
+    if (paymentMethod !== "CASH" && (!fundsVerified || !paymentReference.trim())) {
+      setError("ກະລຸນາກວດສອບຍອດເງິນຈາກທະນາຄານ/ເຄື່ອງຮັບບັດ, ປ້ອນເລກອ້າງອີງ ແລະຢືນຢັນກ່ອນ");
+      return;
+    }
     if (paymentMethod === "CASH" && receivedCents < dueCents) {
       setError("ຈຳນວນເງິນທີ່ຮັບມາໜ້ອຍກວ່າຍອດທີ່ຕ້ອງຊຳລະ");
       return;
@@ -918,7 +924,8 @@ export default function POSPage() {
           {
             method: "POST",
             body: JSON.stringify({
-              reference_no: paymentReference.trim() || null,
+              reference_no: paymentReference.trim(),
+              funds_verified: true,
               close_table_session:
                 modal.order.order_type === "dine_in" ? closeTableSession : false,
             }),
@@ -1476,6 +1483,7 @@ export default function POSPage() {
                     className={paymentMethod === "CASH" ? "selected" : ""}
                     onClick={() => {
                       setPaymentMethod("CASH");
+                        setFundsVerified(false);
                       setAmountReceived(String(modal.order.grand_total).replace(/,/g, ""));
                     }}
                   >
@@ -1486,6 +1494,7 @@ export default function POSPage() {
                     className={paymentMethod === "QR_TRANSFER" ? "selected" : ""}
                     onClick={() => {
                       setPaymentMethod("QR_TRANSFER");
+                        setFundsVerified(false);
                       setAmountReceived(String(modal.order.grand_total).replace(/,/g, ""));
                     }}
                   >
@@ -1496,6 +1505,7 @@ export default function POSPage() {
                     className={paymentMethod === "CARD" ? "selected" : ""}
                     onClick={() => {
                       setPaymentMethod("CARD");
+                        setFundsVerified(false);
                       setAmountReceived(String(modal.order.grand_total).replace(/,/g, ""));
                     }}
                   >
@@ -1540,14 +1550,20 @@ export default function POSPage() {
                     </div>
                   </>
                 ) : (
-                  <label className="form-field">
-                    ເລກອ້າງອີງທຸລະກຳ (Ref / Slip)
-                    <input
-                      value={paymentReference}
-                      onChange={(event) => setPaymentReference(event.target.value)}
-                      placeholder="ຕົວຢ່າງ: BCEL-123456 (ບໍ່ບັງຄັບ)"
-                    />
-                  </label>
+                  <>
+                    <p role="note">ກວດຍອດເຂົ້າບັນຊີທະນາຄານ ຫຼື ຜົນເຄື່ອງຮັບບັດກ່ອນ. ຮູບ Slip ຢ່າງດຽວບໍ່ແມ່ນຫຼັກຖານພຽງພໍ.</p>
+                    <label className="form-field">
+                      ເລກອ້າງອີງທຸລະກຳ (Ref / Slip) *
+                      <input required maxLength={100} value={paymentReference}
+                        onChange={(event) => { setPaymentReference(event.target.value); setFundsVerified(false); }}
+                        placeholder="ຕົວຢ່າງ: BCEL-123456" />
+                    </label>
+                    <label className="pos-close-table-check">
+                      <input type="checkbox" required checked={fundsVerified}
+                        onChange={(event) => setFundsVerified(event.target.checked)} />
+                      <span>ຂ້ອຍກວດແລ້ວວ່າຮ້ານໄດ້ຮັບເງິນຈິງ *</span>
+                    </label>
+                  </>
                 )}
 
                 {modal.order.order_type === "dine_in" && (
@@ -1569,7 +1585,7 @@ export default function POSPage() {
                 <button
                   type="submit"
                   className="primary-button pos-pay-inline-button"
-                  disabled={saving || (paymentMethod === "CASH" && changeCents < 0n)}
+                  disabled={saving || (paymentMethod === "CASH" ? changeCents < 0n : !fundsVerified || !paymentReference.trim())}
                 >
                   <Check size={16} /> {saving ? "ກຳລັງບັນທຶກ..." : "ຢືນຢັນຊຳລະເງິນ"}
                 </button>

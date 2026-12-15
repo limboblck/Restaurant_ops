@@ -2,10 +2,10 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.dependencies import get_current_user, get_user_permission_codes, require_permission
+from app.dependencies import get_user_permission_codes, require_permission
 from app.models import Branch, Permission, Role, RolePermission, User, UserBranch, UserRole
 from app.schemas import UserCreate, UserOut, UserUpdate
 from app.security import hash_password
@@ -13,12 +13,24 @@ from app.security import hash_password
 router = APIRouter(prefix="/api/users", tags=["Users"])
 
 
+def _user_load_options():
+    return (
+        selectinload(User.user_roles).selectinload(UserRole.role),
+        selectinload(User.user_branches).selectinload(UserBranch.branch),
+    )
+
+
+def _get_user_loaded(db: Session, user_id: uuid.UUID) -> User | None:
+    stmt = select(User).options(*_user_load_options()).where(User.id == user_id)
+    return db.scalar(stmt)
+
+
 @router.get("", response_model=list[UserOut])
 def list_users(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("users.manage")),
 ):
-    query = select(User).where(User.restaurant_id == current_user.restaurant_id)
+    query = select(User).options(*_user_load_options()).where(User.restaurant_id == current_user.restaurant_id)
     if current_user.user_branches:
         branch_ids = [item.branch_id for item in current_user.user_branches]
         query = query.join(UserBranch, UserBranch.user_id == User.id).where(UserBranch.branch_id.in_(branch_ids))
@@ -31,7 +43,7 @@ def get_user(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("users.manage")),
 ):
-    user = db.get(User, user_id)
+    user = _get_user_loaded(db, user_id)
     if user is None or user.restaurant_id != current_user.restaurant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     ensure_user_in_scope(user, current_user)
@@ -70,8 +82,8 @@ def create_user(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid branch")
         db.add(UserBranch(user_id=user.id, branch_id=branch_id))
     db.commit()
-    db.refresh(user)
-    return user
+    created = _get_user_loaded(db, user.id)
+    return created or user
 
 
 @router.patch("/{user_id}", response_model=UserOut)
@@ -81,7 +93,7 @@ def update_user(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("users.manage")),
 ):
-    user = db.get(User, user_id)
+    user = _get_user_loaded(db, user_id)
     if user is None or user.restaurant_id != current_user.restaurant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     ensure_user_in_scope(user, current_user)
@@ -108,8 +120,8 @@ def update_user(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid branch")
             db.add(UserBranch(user_id=user.id, branch_id=branch_id))
     db.commit()
-    db.refresh(user)
-    return user
+    updated = _get_user_loaded(db, user.id)
+    return updated or user
 
 
 def ensure_user_in_scope(user: User, current_user: User) -> None:

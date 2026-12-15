@@ -42,6 +42,8 @@ class PaymentIntentCreate(BaseModel):
 
 
 class PaymentIntentConfirm(BaseModel):
+    # Manual reconciliation only; this is NOT a provider confirmation.
+    funds_verified: bool = False
     reference_no: str | None = Field(default=None, max_length=100)
     close_table_session: bool = True
 
@@ -136,66 +138,86 @@ def split_order_bills(
     if order.status in {"completed", "cancelled"}:
         raise HTTPException(status_code=409, detail="Cannot split a closed order")
 
+    # Validate the entire allocation before writing any bill records.
+    items = db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id, OrderItem.is_active.is_(True)
+    ).with_for_update()).all()
+    item_by_id = {item.id: item for item in items}
+    if not items or len(payload.bills) < 2:
+        raise HTTPException(status_code=422, detail="At least two bills and one active item are required")
     allocated: dict[uuid.UUID, int] = {}
-    for bill_lines in payload.bills:
+    entries = []
+    for bill_index, bill_lines in enumerate(payload.bills):
         if not bill_lines:
-            raise HTTPException(status_code=422, detail="Each bill must contain at least one item")
+            raise HTTPException(status_code=422, detail="Each bill must contain an item")
+        seen: set[uuid.UUID] = set()
         for line in bill_lines:
-            allocated[line.order_item_id] = allocated.get(line.order_item_id, 0) + line.quantity
+            item = item_by_id.get(line.order_item_id)
+            if item is None:
+                raise HTTPException(status_code=422, detail="Invalid or inactive order item")
+            if line.order_item_id in seen:
+                raise HTTPException(status_code=422, detail="Duplicate item within one bill")
+            seen.add(line.order_item_id)
+            if line.quantity <= 0:
+                raise HTTPException(status_code=422, detail="Split quantity must be positive")
+            allocated[item.id] = allocated.get(item.id, 0) + line.quantity
+            entries.append((bill_index, item, line.quantity))
+    if any(allocated.get(item.id, 0) != item.quantity for item in items):
+        raise HTTPException(status_code=422, detail="Every active item quantity must be allocated exactly once")
+    if db.scalars(select(OrderBill).where(OrderBill.order_id == order.id).with_for_update()).first():
+        raise HTTPException(status_code=409, detail="Bills already exist")
+    if order.payment_status != "unpaid":
+        raise HTTPException(status_code=409, detail="Cannot split a paid order")
 
-    existing_bills = db.scalars(select(OrderBill).where(OrderBill.order_id == order.id).with_for_update()).all()
-    if existing_bills:
-        raise HTTPException(status_code=409, detail="Bills already exist; use bill merge or open a new split")
+    # Allocate the exact grand total by net item value, including discounts,
+    # taxes, service charges and delivery fees. Largest-remainder rounding
+    # guarantees that bill totals sum to the order's stored grand total.
+    weights = [
+        max(Decimal("0"),
+            (Decimal(str(item.line_subtotal)) - Decimal(str(item.item_discount_amount)))
+            * Decimal(quantity) / Decimal(item.quantity))
+        for _, item, quantity in entries
+    ]
+    weight_sum = sum(weights, Decimal("0"))
+    total_cents = int((money(order.grand_total) * 100).to_integral_value())
+    if weight_sum == 0 and total_cents > 0:
+        raise HTTPException(status_code=422, detail="Cannot allocate charges without positive item value")
+    raw = [(Decimal(total_cents) * w / weight_sum) if weight_sum else Decimal(0) for w in weights]
+    cents = [int(x) for x in raw]
+    remaining_cents = total_cents - sum(cents)
+    for index in sorted(range(len(raw)), key=lambda i: (-(raw[i] - cents[i]), i))[:remaining_cents]:
+        cents[index] += 1
 
-    bill_count = 0
-    created = []
-    for bill_lines in payload.bills:
-        bill_count += 1
+    # Item amounts carry their allocated payable share, not raw subtotal.
+    # The separate bill.subtotal field retains the pre-adjustment subtotal.
+    bills = []
+    for index in range(len(payload.bills)):
         bill = OrderBill(
             restaurant_id=current_user.restaurant_id,
             branch_id=order.branch_id,
             order_id=order.id,
-            bill_number=f"{order.order_number}-B{bill_count}",
+            bill_number=f"{order.order_number}-B{index + 1}",
             status="open",
             created_by=current_user.id,
         )
         db.add(bill)
         db.flush()
-
-        subtotal = Decimal("0")
-        for line in bill_lines:
-            order_item = db.scalar(
-                select(OrderItem)
-                .where(OrderItem.id == line.order_item_id, OrderItem.order_id == order.id)
-                .with_for_update()
-            )
-            if order_item is None or not order_item.is_active:
-                raise HTTPException(status_code=404, detail="Order item not found")
-            if line.quantity > order_item.quantity:
-                raise HTTPException(status_code=422, detail="Split quantity exceeds order item quantity")
-            original_quantity = order_item.quantity
-            line_amount = (
-                Decimal(str(order_item.line_subtotal))
-                * Decimal(line.quantity)
-                / Decimal(original_quantity)
-            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            db.add(
-                OrderBillItem(
-                    bill_id=bill.id,
-                    order_item_id=order_item.id,
-                    quantity=line.quantity,
-                    amount=line_amount,
-                )
-            )
-            subtotal += line_amount
-
-        bill.subtotal = money(subtotal)
-        bill.total = money(subtotal)
-        created.append(bill)
-
-    for order_item in db.scalars(select(OrderItem).where(OrderItem.order_id == order.id)).all():
-        if order_item.is_active and allocated.get(order_item.id, 0) != order_item.quantity:
-            raise HTTPException(status_code=422, detail="Every active order item quantity must be allocated exactly once")
+        bills.append(bill)
+    for i, (bill_index, item, quantity) in enumerate(entries):
+        bill = bills[bill_index]
+        raw_subtotal = Decimal(str(item.line_subtotal)) * Decimal(quantity) / Decimal(item.quantity)
+        bill.subtotal = money(Decimal(str(bill.subtotal)) + raw_subtotal)
+        amount = Decimal(cents[i]) / Decimal(100)
+        bill.total = money(Decimal(str(bill.total)) + amount)
+        db.add(OrderBillItem(
+            bill_id=bill.id,
+            order_item_id=item.id,
+            quantity=quantity,
+            amount=amount,
+        ))
+    created = bills
+    if sum((Decimal(str(bill.total)) for bill in bills), Decimal(0)) != money(order.grand_total):
+        raise HTTPException(status_code=500, detail="Bill allocation reconciliation failed")
 
     _audit(
         db,
@@ -333,7 +355,7 @@ def confirm_payment_intent(
     attempt_id: uuid.UUID,
     payload: PaymentIntentConfirm,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_permission("orders.manage")),
+    current_user: User = Depends(require_permission("payments.manage")),
 ):
     order = _ensure_order(db, current_user, order_id, lock=True)
     attempt = db.scalar(
@@ -360,9 +382,22 @@ def confirm_payment_intent(
         }
     if attempt.status != "processing":
         raise HTTPException(status_code=409, detail="Payment attempt cannot be confirmed")
-
-    if payload.reference_no:
-        attempt.reference_no = payload.reference_no
+    if order.payment_status != "unpaid":
+        raise HTTPException(status_code=409, detail="Order is no longer unpaid")
+    if attempt.restaurant_id != current_user.restaurant_id or attempt.branch_id != order.branch_id:
+        raise HTTPException(status_code=404, detail="Payment attempt not found")
+    if money(attempt.amount_due) != money(order.grand_total):
+        raise HTTPException(status_code=409, detail="Payment amount differs from current order total")
+    if attempt.payment_method not in {"CARD", "QR_TRANSFER"}:
+        raise HTTPException(status_code=409, detail="Unsupported payment method")
+    # Fail closed: the existing frontend must be updated to obtain a deliberate
+    # manual confirmation after checking a bank/terminal settlement record.
+    if payload.funds_verified is not True:
+        raise HTTPException(status_code=409, detail="Verify funds with bank/terminal before manual confirmation")
+    confirmed_reference = (payload.reference_no or attempt.reference_no or "").strip()
+    if not confirmed_reference:
+        raise HTTPException(status_code=422, detail="A verified transaction reference is required")
+    attempt.reference_no = confirmed_reference
     payment = OrderPayment(
         order_id=order.id,
         payment_method=attempt.payment_method,
@@ -440,7 +475,7 @@ def confirm_payment_intent(
         "payments.confirmed",
         "payment",
         payment.id,
-        {"order_id": str(order.id), "payment_method": payment.payment_method, "reference_no": payment.reference_no},
+        {"order_id": str(order.id), "payment_method": payment.payment_method, "reference_no": payment.reference_no, "verification_mode": "manual", "verified_by": str(current_user.id)},
     )
     db.commit()
     db.refresh(payment)

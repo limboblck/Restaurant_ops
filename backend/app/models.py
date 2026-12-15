@@ -101,6 +101,13 @@ class User(Base, TimestampMixin):
     user_roles: Mapped[list["UserRole"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     user_branches: Mapped[list["UserBranch"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
+    @property
+    def roles(self) -> list[Role]:
+        return [ur.role for ur in self.user_roles if ur.role is not None]
+
+    @property
+    def branches(self) -> list[Branch]:
+        return [ub.branch for ub in self.user_branches if ub.branch is not None]
 
 class UserRole(Base):
     __tablename__ = "user_roles"

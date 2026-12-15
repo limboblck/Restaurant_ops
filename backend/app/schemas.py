@@ -116,6 +116,8 @@ class UserOut(APIModel):
     email: str
     phone: str | None
     is_active: bool
+    roles: list[RoleOut] = Field(default_factory=list)
+    branches: list[BranchOut] = Field(default_factory=list)
 
 
 class LoginRequest(APIModel):

@@ -260,16 +260,33 @@ def ensure_ticket_access(
     return ticket, order, branch
 
 
-@router.get("/branches", response_model=list[KitchenBranchOut])
-def list_kitchen_branches(
+@router.get("/branches/{branch_id}/routing-options", response_model=KitchenStationRoutingOut)
+def list_kitchen_routing_options(
+    branch_id: uuid.UUID,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_kitchen_access),
+    current_user: User = Depends(require_kitchen_management),
 ):
-    allowed_branch_ids = {item.branch_id for item in current_user.user_branches}
-    query = select(Branch).where(Branch.restaurant_id == current_user.restaurant_id, Branch.is_active.is_(True))
-    if allowed_branch_ids:
-        query = query.where(Branch.id.in_(allowed_branch_ids))
-    return db.scalars(query.order_by(Branch.name)).all()
+    ensure_branch_access(db, current_user, branch_id)
+    categories = db.execute(
+        select(MenuCategory.id, MenuCategory.name_lo, MenuCategory.name_en)
+        .where(
+            MenuCategory.restaurant_id == current_user.restaurant_id,
+            MenuCategory.is_active.is_(True),
+        )
+        .order_by(MenuCategory.name_lo)
+    ).all()
+    items = db.execute(
+        select(MenuItem.id, MenuItem.name_lo, MenuItem.name_en)
+        .where(
+            MenuItem.restaurant_id == current_user.restaurant_id,
+            MenuItem.is_available.is_(True),
+        )
+        .order_by(MenuItem.name_lo)
+    ).all()
+    return {
+        "categories": [{"id": row.id, "name_lo": row.name_lo, "name_en": row.name_en} for row in categories],
+        "menu_items": [{"id": row.id, "name_lo": row.name_lo, "name_en": row.name_en} for row in items],
+    }
 
 
 @router.get("/context", response_model=KitchenContextOut)
@@ -322,35 +339,6 @@ def list_branch_staff(
         .where(UserBranch.branch_id == branch_id, User.is_active.is_(True))
         .order_by(User.full_name)
     ).all()
-
-
-@router.get("/branches/{branch_id}/routing-options", response_model=KitchenStationRoutingOut)
-def list_kitchen_routing_options(
-    branch_id: uuid.UUID,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_kitchen_management),
-):
-    ensure_branch_access(db, current_user, branch_id)
-    categories = db.scalars(
-        select(MenuCategory)
-        .where(
-            MenuCategory.restaurant_id == current_user.restaurant_id,
-            MenuCategory.is_active.is_(True),
-        )
-        .order_by(MenuCategory.name_lo)
-    ).all()
-    items = db.scalars(
-        select(MenuItem)
-        .where(
-            MenuItem.restaurant_id == current_user.restaurant_id,
-            MenuItem.is_active.is_(True),
-        )
-        .order_by(MenuItem.name_lo)
-    ).all()
-    return {
-        "categories": categories,
-        "menu_items": items,
-    }
 
 
 @router.get("/stations", response_model=list[KitchenStationOut])

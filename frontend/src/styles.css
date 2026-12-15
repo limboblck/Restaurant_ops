@@ -206,8 +206,9 @@ body { margin: 0; min-width: 320px; }
 .pos-type-buttons button { flex: 1; min-height: 39px; border: 0; border-radius: 7px; background: transparent; color: #656e79; font: inherit; font-size: 12px; font-weight: 750; cursor: pointer; }
 .pos-type-buttons button.selected { background: white; color: #c84f12; box-shadow: 0 1px 5px rgba(25,30,40,.12); }
 .pos-type-buttons button:disabled { cursor: not-allowed; opacity: .6; }
-.pos-table-fields, .pos-customer-fields { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(125px, .7fr); align-items: end; gap: 10px; margin-top: 12px; }
-.pos-session-hint { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 11px; border: 1px solid #f4d6c3; border-radius: 9px; background: #fff8f3; color: #9c4a1b; font-size: 12px; font-weight: 650; }
+.pos-table-fields, .pos-customer-fields { display: grid; grid-template-columns: minmax(170px, 1.2fr) minmax(160px, 1fr); align-items: end; gap: 10px; margin-top: 12px; }
+.pos-session-hint { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 42px; padding: 6px 11px; border: 1px solid #f4d6c3; border-radius: 9px; background: #fff8f3; color: #9c4a1b; font-size: 12px; font-weight: 650; line-height: 1.35; }
+.pos-session-hint span { min-width: 0; }
 .pos-compact-field { display: grid; gap: 5px; color: #68717c; font-size: 10px; font-weight: 750; }
 .pos-compact-field b { color: #c84f12; }
 .pos-compact-field input { width: 100%; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid #dfe3e8; border-radius: 8px; outline: 0; background: white; color: #29303a; font: inherit; font-size: 12px; }
@@ -255,12 +256,12 @@ body { margin: 0; min-width: 320px; }
 .pos-quantity-control button { display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid #e3e6e9; border-radius: 7px; background: white; color: #545d69; cursor: pointer; }
 .pos-quantity-control button:disabled { cursor: not-allowed; opacity: .5; }
 .pos-quantity-control strong { min-width: 17px; color: #303742; font-size: 12px; text-align: center; }
-.pos-quantity-control span { margin-left: auto; color: #969da7; font-size: 9px; }
+.pos-quantity-control span { margin-left: auto; color: #757e8a; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .pos-cart-empty { display: grid; align-content: center; justify-items: center; gap: 10px; min-height: 150px; color: #a0a7b0; font-size: 11px; text-align: center; }
 .pos-totals { display: grid; gap: 8px; padding: 13px 15px; border-top: 1px solid #eceef1; background: #fcfcfd; }
 .pos-totals > div, .pos-discount-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #707985; font-size: 11px; }
 .pos-totals strong { color: #434b56; font-size: 11px; font-weight: 700; }
-.pos-discount-field input { width: 112px; height: 29px; padding: 0 8px; border: 1px solid #e1e4e8; border-radius: 7px; outline: 0; color: #454d58; font: inherit; font-size: 11px; text-align: right; }
+.pos-discount-field input { width: 108px; height: 32px; padding: 0 8px; border: 1px solid #dfe3e8; border-radius: 7px; background: white; color: #29303a; font: inherit; font-size: 12px; text-align: right; }
 .pos-grand-total { margin-top: 3px; padding-top: 9px; border-top: 1px dashed #dfe2e6; }
 .pos-grand-total span { color: #303742; font-size: 13px; font-weight: 800; }
 .pos-grand-total strong { color: #c94f12; font-size: 18px; }
@@ -586,6 +587,32 @@ body { margin: 0; min-width: 320px; }
   .kitchen-routing-controls > div { align-items: stretch; flex-direction: column; }
   .kitchen-routing-controls .secondary-button { width: 100%; }
 }
+
+
+.pos-cart-panel {
+  position: sticky;
+  top: 86px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 106px);
+  overflow-y: auto;
+}
+
+.pos-action-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px 15px 15px;
+  flex-shrink: 0;
+}
+
+.pos-action-grid .pos-send-button,
+.pos-action-grid .pos-pay-button {
+  grid-column: 1 / -1;
+}
+
+
+
 
 
 /* === Payment & 80mm Receipt Styles === */
